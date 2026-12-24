@@ -1,0 +1,22 @@
+﻿<!doctype html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Admin</title>
+</head>
+<body>
+  <input id="pin" type="password" placeholder="Admin PIN">
+  <button onclick="unlock()">Unlock</button>
+  <div id="panel" style="display:none">
+    <h3>Add Staff</h3>
+    <input id="name" placeholder="Staff Name">
+    <video id="cam" autoplay playsinline muted width="320"></video>
+    <button onclick="enroll()">Capture & Save Face</button>
+    <button onclick="loadLogs()">Refresh Logs</button>
+    <button onclick="exportCsv()">Export CSV</button>
+    <pre id="logs"></pre>
+  </div>
+  <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+  <script defer src="/app.js"></script>
+</body>
+</html>
