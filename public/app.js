@@ -71,7 +71,10 @@ function istNowInputValues() {
 // ---------------- ADMIN ----------------
 window.unlock = async function () {
   pin = document.getElementById("pin").value.trim();
-  const res = await fetch("/api/admin/verify", { headers: { "x-admin-pin": pin } });
+  const res = await fetch("/api/admin/verify", {
+  method: "POST",
+  headers: { "x-admin-pin": pin }
+});
   if (!res.ok) return alert("Wrong PIN");
 
   document.getElementById("lockBox").style.display = "none";
