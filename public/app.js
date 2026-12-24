@@ -5,6 +5,7 @@ let camStream = null;
 let lastReportData = null;
 
 function dist(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return Infinity;
   return Math.hypot(...a.map((v, i) => v - b[i]));
 }
 
@@ -50,6 +51,7 @@ function capturePhoto() {
 
 async function getDescriptor() {
   const video = document.getElementById("cam");
+  if (!video || !video.videoWidth) return null;
   const det = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
     .withFaceLandmarks()
     .withFaceDescriptor();
@@ -72,9 +74,9 @@ function istNowInputValues() {
 window.unlock = async function () {
   pin = document.getElementById("pin").value.trim();
   const res = await fetch("/api/admin/verify", {
-  method: "POST",
-  headers: { "x-admin-pin": pin }
-});
+    method: "POST",
+    headers: { "x-admin-pin": pin }
+  });
   if (!res.ok) return alert("Wrong PIN");
 
   document.getElementById("lockBox").style.display = "none";
@@ -85,10 +87,14 @@ window.unlock = async function () {
   document.getElementById("monthPicker").value = month;
   document.getElementById("manualTime").value = dt;
 
-  await initModels();
-  await startCam();
-  await loadStaff();
-  await loadLogs();
+  await Promise.allSettled([
+    (async () => {
+      await initModels();
+      await startCam();
+    })(),
+    loadStaff(),
+    loadLogs()
+  ]);
 };
 
 window.logout = function () {
@@ -137,32 +143,38 @@ window.enroll = async function () {
 };
 
 async function loadStaff() {
-  const res = await fetch("/api/staff", { headers: { "x-admin-pin": pin } });
-  const list = await res.json();
+  try {
+    const res = await fetch("/api/staff", { headers: { "x-admin-pin": pin } });
+    if (!res.ok) return;
+    const data = await res.json();
+    const list = Array.isArray(data) ? data : (Array.isArray(data?.staff) ? data.staff : []);
 
-  const sel = document.getElementById("manualStaff");
-  if (sel) {
-    sel.innerHTML = list.map(s => `<option value="${s.id}">${s.name}</option>`).join("");
+    const sel = document.getElementById("manualStaff");
+    if (sel) {
+      sel.innerHTML = list.map(s => `<option value="${s.id}">${s.name}</option>`).join("");
+    }
+
+    const tbody = document.getElementById("staffBody");
+    if (!tbody) return;
+    tbody.innerHTML = list.map(s => `
+      <tr>
+        <td>${s.photo ? `<img class="thumb" src="${s.photo}">` : "-"}</td>
+        <td>${s.name}</td>
+        <td>${s.mobile || "-"}</td>
+        <td>
+          <button class="secondary" onclick="toggleActive('${s.id}', ${s.active ? 0 : 1})">
+            ${s.active ? "Active" : "Inactive"}
+          </button>
+        </td>
+        <td>
+          <button onclick="editStaff('${s.id}', '${encodeURIComponent(s.name)}', '${encodeURIComponent(s.mobile || "")}')">Edit</button>
+          <button class="danger" onclick="deleteStaff('${s.id}')">Delete</button>
+        </td>
+      </tr>
+    `).join("");
+  } catch (err) {
+    console.error("loadStaff failed:", err);
   }
-
-  const tbody = document.getElementById("staffBody");
-  if (!tbody) return;
-  tbody.innerHTML = list.map(s => `
-    <tr>
-      <td>${s.photo ? `<img class="thumb" src="${s.photo}">` : "-"}</td>
-      <td>${s.name}</td>
-      <td>${s.mobile || "-"}</td>
-      <td>
-        <button class="secondary" onclick="toggleActive(${s.id}, ${s.active ? 0 : 1})">
-          ${s.active ? "Active" : "Inactive"}
-        </button>
-      </td>
-      <td>
-        <button onclick="editStaff(${s.id}, '${encodeURIComponent(s.name)}', '${encodeURIComponent(s.mobile || "")}')">Edit</button>
-        <button class="danger" onclick="deleteStaff(${s.id})">Delete</button>
-      </td>
-    </tr>
-  `).join("");
 }
 
 window.toggleActive = async function (id, active) {
@@ -210,39 +222,55 @@ window.manualPunch = async function () {
 };
 
 async function loadLogs() {
-  const month = document.getElementById("monthPicker").value;
-  const res = await fetch(`/api/logs?month=${encodeURIComponent(month)}`, { headers: { "x-admin-pin": pin } });
-  const data = await res.json();
-  lastReportData = data;
-
   const tbody = document.getElementById("logsBody");
-  tbody.innerHTML = data.rows.map(r => `
-    <tr>
-      <td>${r.in_photo ? `<img class="thumb" src="${r.in_photo}">` : "-"}</td>
-      <td>${r.out_photo ? `<img class="thumb" src="${r.out_photo}">` : "-"}</td>
-      <td>${r.name} <span style="color:#64748b;font-size:11px">(${r.date})</span></td>
-      <td>${r.in_time || "-"}</td>
-      <td>${r.out_time || "-"}</td>
-      <td><strong>${r.status}</strong></td>
-    </tr>
-  `).join("");
+  try {
+    const month = document.getElementById("monthPicker")?.value || "";
+    const res = await fetch(`/api/logs?month=${encodeURIComponent(month)}`, {
+      headers: { "x-admin-pin": pin }
+    });
+    if (!res.ok) {
+      if (tbody) tbody.innerHTML = `<tr><td colspan="6">Logs load nahi ho paye (${res.status})</td></tr>`;
+      return;
+    }
+    const data = await res.json();
+    lastReportData = data && typeof data === "object" ? data : null;
+    const rows = Array.isArray(data?.rows) ? data.rows : (Array.isArray(data) ? data : []);
+
+    if (!tbody) return;
+    tbody.innerHTML = rows.map(r => `
+      <tr>
+        <td>${r.in_photo ? `<img class="thumb" src="${r.in_photo}">` : "-"}</td>
+        <td>${r.out_photo ? `<img class="thumb" src="${r.out_photo}">` : "-"}</td>
+        <td>${r.name} <span style="color:#64748b;font-size:11px">(${r.date})</span></td>
+        <td>${r.in_time || "-"}</td>
+        <td>${r.out_time || "-"}</td>
+        <td><strong>${r.status}</strong></td>
+      </tr>
+    `).join("");
+  } catch (err) {
+    console.error("loadLogs failed:", err);
+    if (tbody) tbody.innerHTML = `<tr><td colspan="6">Logs load error</td></tr>`;
+  }
 }
 
 function buildReportHtml(data) {
-  const dayHeaders = data.days.map(d => `<th>${d}</th>`).join("");
-  const bodyRows = data.matrix.map(m => {
-    const dayCells = data.days.map(d => {
-      const c = m.cells[d];
+  const days = Array.isArray(data?.days) ? data.days : [];
+  const matrix = Array.isArray(data?.matrix) ? data.matrix : [];
+  const dayHeaders = days.map(d => `<th>${d}</th>`).join("");
+  const bodyRows = matrix.map(m => {
+    const cells = m?.cells || {};
+    const dayCells = days.map(d => {
+      const c = cells[d] || { in_time: "-", out_time: "-" };
       return `<td style="text-align:center;line-height:1.25"><div>${c.in_time}</div><div style="border-top:1px dashed #cbd5e1">${c.out_time}</div></td>`;
     }).join("");
     return `
       <tr>
         <td>${m.name}</td>
         ${dayCells}
-        <td>${m.present}</td>
-        <td>${m.halfDay}</td>
-        <td>${m.absent}</td>
-        <td>${m.totalDays}</td>
+        <td>${m.present ?? 0}</td>
+        <td>${m.halfDay ?? 0}</td>
+        <td>${m.absent ?? 0}</td>
+        <td>${m.totalDays ?? 0}</td>
       </tr>`;
   }).join("");
 
@@ -252,7 +280,7 @@ function buildReportHtml(data) {
       th,td{border:1px solid #333;padding:4px;white-space:nowrap}
       th{background:#eef2ff}
     </style></head><body>
-      <h3>HR Attendance — ${data.month}</h3>
+      <h3>HR Attendance — ${data?.month || ""}</h3>
       <table>
         <thead>
           <tr><th>Name</th>${dayHeaders}<th>Present</th><th>Half Day</th><th>Absent</th><th>Total Day</th></tr>
@@ -268,7 +296,7 @@ window.exportExcel = function () {
   const blob = new Blob([html], { type: "application/vnd.ms-excel;charset=utf-8;" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `attendance-${lastReportData.month}.xls`;
+  a.download = `attendance-${lastReportData.month || "report"}.xls`;
   a.click();
 };
 
@@ -285,22 +313,28 @@ window.exportPdf = function () {
 async function loadWorkingStaff() {
   const el = document.getElementById("workingList");
   if (!el) return;
-  const res = await fetch("/api/working-staff");
-  const list = await res.json();
-  if (!list.length) {
-    el.innerHTML = `<div class="meta">Abhi koi working nahi hai</div>`;
-    return;
-  }
-  el.innerHTML = list.map(w => `
-    <div class="work-item">
-      <img class="avatar" src="${w.photo || ""}">
-      <div>
-        <div><strong>${w.name}</strong></div>
-        <div class="meta">IN: ${w.in_time}</div>
+  try {
+    const res = await fetch("/api/working-staff");
+    if (!res.ok) return;
+    const data = await res.json();
+    const list = Array.isArray(data) ? data : [];
+    if (!list.length) {
+      el.innerHTML = `<div class="meta">Abhi koi working nahi hai</div>`;
+      return;
+    }
+    el.innerHTML = list.map(w => `
+      <div class="work-item">
+        <img class="avatar" src="${w.photo || ""}">
+        <div>
+          <div><strong>${w.name}</strong></div>
+          <div class="meta">IN: ${w.in_time}</div>
+        </div>
+        <span class="badge">Working</span>
       </div>
-      <span class="badge">Working</span>
-    </div>
-  `).join("");
+    `).join("");
+  } catch (err) {
+    console.error("loadWorkingStaff failed:", err);
+  }
 }
 
 (async function () {
@@ -312,15 +346,24 @@ async function loadWorkingStaff() {
   await loadWorkingStaff();
   setInterval(loadWorkingStaff, 10000);
 
-  const staffRes = await fetch("/api/staff-descriptors");
-  const staff = await staffRes.json();
-  status.textContent = "Ready — camera ke samne aao";
+  let staff = [];
+  try {
+    const staffRes = await fetch("/api/staff-descriptors");
+    if (staffRes.ok) {
+      const data = await staffRes.json();
+      staff = Array.isArray(data) ? data : [];
+    }
+  } catch (err) {
+    console.error("staff-descriptors failed:", err);
+  }
+  if (status) status.textContent = "Ready — camera ke samne aao";
 
   setInterval(async () => {
     const desc = await getDescriptor();
     if (!desc || !staff.length) return;
     let best = null;
     for (const s of staff) {
+      if (!Array.isArray(s.descriptor)) continue;
       const d = dist(desc, s.descriptor);
       if (!best || d < best.d) best = { s, d };
     }
@@ -331,8 +374,9 @@ async function loadWorkingStaff() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ staffId: best.s.id, name: best.s.name, photo })
       });
+      if (!r.ok) return;
       const out = await r.json();
-      status.textContent = `${best.s.name}: ${out.type} (${out.status})`;
+      if (status) status.textContent = `${best.s.name}: ${out.type} (${out.status})`;
       await loadWorkingStaff();
     }
   }, 2000);
