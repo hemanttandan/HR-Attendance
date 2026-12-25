@@ -1,74 +1,100 @@
 ﻿const express = require("express");
-const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { MongoClient } = require("mongodb");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const DEFAULT_ADMIN_PIN = process.env.ADMIN_PIN || "1234";
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, "data", "attendance_db.json");
+const MONGO_URI = process.env.MONGO_URI || "";
+const MONGO_DB_NAME = process.env.MONGO_DB_NAME || "hr_attendance";
 
 app.use(express.json({ limit: "15mb" }));
 app.use(express.static(path.join(__dirname, "public")));
+
+let mongoClient = null;
+let stateCollection = null;
+let dbCache = null;
+let writeQueue = Promise.resolve();
 
 function makePairingCode() {
   return "PAIR-" + crypto.randomBytes(3).toString("hex").toUpperCase();
 }
 
-function ensureDb() {
-  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-  if (!fs.existsSync(DB_PATH)) {
-    const initial = {
-      staff: [],
-      logs: [],
-      manual: [],
-      settings: {
-        deviceLock: false,
-        allowedDevices: [],
-        adminPin: String(DEFAULT_ADMIN_PIN),
-        pairingCode: makePairingCode()
-      }
-    };
-    fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2), "utf8");
+function defaultState() {
+  return {
+    staff: [],
+    logs: [],
+    manual: [],
+    settings: {
+      deviceLock: false,
+      allowedDevices: [],
+      adminPin: String(DEFAULT_ADMIN_PIN),
+      pairingCode: makePairingCode()
+    }
+  };
+}
+
+function normalizeState(parsed) {
+  const base = defaultState();
+  if (!parsed || typeof parsed !== "object") return base;
+  const s = parsed.settings && typeof parsed.settings === "object" ? parsed.settings : {};
+  return {
+    staff: Array.isArray(parsed.staff) ? parsed.staff : [],
+    logs: Array.isArray(parsed.logs) ? parsed.logs : [],
+    manual: Array.isArray(parsed.manual) ? parsed.manual : [],
+    settings: {
+      deviceLock: Boolean(s.deviceLock),
+      allowedDevices: Array.isArray(s.allowedDevices) ? s.allowedDevices : [],
+      adminPin: s.adminPin ? String(s.adminPin) : String(DEFAULT_ADMIN_PIN),
+      pairingCode: s.pairingCode ? String(s.pairingCode) : base.settings.pairingCode
+    }
+  };
+}
+
+function cloneState(db) {
+  return JSON.parse(JSON.stringify(normalizeState(db)));
+}
+
+async function initMongo() {
+  if (!MONGO_URI) throw new Error("MONGO_URI environment variable is required");
+
+  mongoClient = new MongoClient(MONGO_URI);
+  await mongoClient.connect();
+  stateCollection = mongoClient.db(MONGO_DB_NAME).collection("app_state");
+
+  const doc = await stateCollection.findOne({ _id: "main" });
+  if (doc && doc.data) {
+    dbCache = normalizeState(doc.data);
+  } else {
+    dbCache = defaultState();
+    await stateCollection.updateOne(
+      { _id: "main" },
+      { $set: { data: dbCache, updatedAt: new Date().toISOString() } },
+      { upsert: true }
+    );
   }
+  console.log(`MongoDB connected (${MONGO_DB_NAME})`);
 }
 
 function readDb() {
-  ensureDb();
-  try {
-    const parsed = JSON.parse(fs.readFileSync(DB_PATH, "utf8") || "{}");
-    const s = parsed.settings && typeof parsed.settings === "object" ? parsed.settings : {};
-    return {
-      staff: Array.isArray(parsed.staff) ? parsed.staff : [],
-      logs: Array.isArray(parsed.logs) ? parsed.logs : [],
-      manual: Array.isArray(parsed.manual) ? parsed.manual : [],
-      settings: {
-        deviceLock: Boolean(s.deviceLock),
-        allowedDevices: Array.isArray(s.allowedDevices) ? s.allowedDevices : [],
-        adminPin: s.adminPin ? String(s.adminPin) : String(DEFAULT_ADMIN_PIN),
-        pairingCode: s.pairingCode ? String(s.pairingCode) : makePairingCode()
-      }
-    };
-  } catch (_) {
-    return {
-      staff: [],
-      logs: [],
-      manual: [],
-      settings: {
-        deviceLock: false,
-        allowedDevices: [],
-        adminPin: String(DEFAULT_ADMIN_PIN),
-        pairingCode: makePairingCode()
-      }
-    };
-  }
+  if (!dbCache) throw new Error("Database not initialized");
+  return cloneState(dbCache);
 }
 
 function writeDb(db) {
-  ensureDb();
-  const tmp = `${DB_PATH}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), "utf8");
-  fs.renameSync(tmp, DB_PATH);
+  const normalized = normalizeState(db);
+  dbCache = cloneState(normalized);
+
+  writeQueue = writeQueue
+    .then(async () => {
+      await stateCollection.updateOne(
+        { _id: "main" },
+        { $set: { data: normalized, updatedAt: new Date().toISOString() } },
+        { upsert: true }
+      );
+    })
+    .catch(err => console.error("MongoDB write failed:", err));
 }
 
 function getCurrentAdminPin() {
@@ -82,9 +108,7 @@ function isDeviceAllowed(allowedDevices, deviceId) {
 
 function requireAdmin(req, res, next) {
   const pin = String(req.headers["x-admin-pin"] || "");
-  if (pin !== getCurrentAdminPin()) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
+  if (pin !== getCurrentAdminPin()) return res.status(401).json({ error: "Unauthorized" });
   next();
 }
 
@@ -116,10 +140,7 @@ function getWeekdayShortIst(dateStr) {
   const [y, m, d] = String(dateStr).split("-").map(Number);
   if (!y || !m || !d) return "";
   const utcDate = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Kolkata",
-    weekday: "short"
-  }).format(utcDate);
+  return new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Kolkata", weekday: "short" }).format(utcDate);
 }
 
 function toMinutes(hhmm) {
@@ -146,11 +167,7 @@ function buildLogsPayload(db, month, filterDate = "") {
   const days = Array.from({ length: daysInMonth }, (_, i) => {
     const dayNum = String(i + 1).padStart(2, "0");
     const fullDate = `${targetMonth}-${dayNum}`;
-    return {
-      day: dayNum,
-      date: fullDate,
-      weekday: getWeekdayShortIst(fullDate)
-    };
+    return { day: dayNum, date: fullDate, weekday: getWeekdayShortIst(fullDate) };
   });
 
   const staffMap = new Map(db.staff.map(s => [String(s.id), s]));
@@ -166,10 +183,7 @@ function buildLogsPayload(db, month, filterDate = "") {
         name: sObj?.name || l.name,
         designation: sObj?.designation || "-",
         date: l.date,
-        in_time: "",
-        out_time: "",
-        in_photo: "",
-        out_photo: "",
+        in_time: "", out_time: "", in_photo: "", out_photo: "",
         status: "Absent"
       });
     }
@@ -185,9 +199,7 @@ function buildLogsPayload(db, month, filterDate = "") {
     }
   }
 
-  for (const row of grouped.values()) {
-    row.status = calcStatus(row.in_time, row.out_time);
-  }
+  for (const row of grouped.values()) row.status = calcStatus(row.in_time, row.out_time);
 
   const monthManual = db.manual.filter(x => String(x.date || "").startsWith(targetMonth));
   for (const mn of monthManual) {
@@ -199,10 +211,7 @@ function buildLogsPayload(db, month, filterDate = "") {
         name: sObj?.name || mn.name,
         designation: sObj?.designation || "-",
         date: mn.date,
-        in_time: "-",
-        out_time: "-",
-        in_photo: "",
-        out_photo: "",
+        in_time: "-", out_time: "-", in_photo: "", out_photo: "",
         status: mn.status
       });
     } else {
@@ -222,8 +231,7 @@ function buildLogsPayload(db, month, filterDate = "") {
 
     for (const dObj of days) {
       const d = dObj.day;
-      const fullDate = dObj.date;
-      const r = grouped.get(`${s.id}__${fullDate}`);
+      const r = grouped.get(`${s.id}__${dObj.date}`);
       if (!r) {
         cells[d] = { in_time: "-", out_time: "-", status: "Absent" };
         absent += 1;
@@ -243,10 +251,7 @@ function buildLogsPayload(db, month, filterDate = "") {
       name: s.name,
       designation: s.designation || "-",
       cells,
-      present,
-      halfDay,
-      absent,
-      weekOff,
+      present, halfDay, absent, weekOff,
       totalDays: totalPayableDays
     };
   });
@@ -254,25 +259,19 @@ function buildLogsPayload(db, month, filterDate = "") {
   return { month: targetMonth, days, rows, matrix };
 }
 
-// --- ADMIN AUTH & PIN CHANGE ---
 app.post("/api/admin/verify", requireAdmin, (req, res) => res.json({ ok: true }));
 
 app.post("/api/admin/change-pin", requireAdmin, (req, res) => {
   const { currentPin, newPin } = req.body || {};
-  if (String(currentPin || "") !== getCurrentAdminPin()) {
-    return res.status(400).json({ error: "Current PIN galat hai" });
-  }
+  if (String(currentPin || "") !== getCurrentAdminPin()) return res.status(400).json({ error: "Current PIN galat hai" });
   const cleanNew = String(newPin || "").trim();
-  if (cleanNew.length < 4) {
-    return res.status(400).json({ error: "New PIN kam se kam 4 characters ka hona chahiye" });
-  }
+  if (cleanNew.length < 4) return res.status(400).json({ error: "New PIN kam se kam 4 characters ka hona chahiye" });
   const db = readDb();
   db.settings.adminPin = cleanNew;
   writeDb(db);
   res.json({ ok: true });
 });
 
-// --- BACKUP & RESTORE ---
 app.get("/api/backup", requireAdmin, (req, res) => {
   const db = readDb();
   res.setHeader("Content-Disposition", 'attachment; filename="attendance_backup.json"');
@@ -298,15 +297,12 @@ app.post("/api/restore", requireAdmin, (req, res) => {
   res.json({ ok: true, staffCount: safeDb.staff.length, logsCount: safeDb.logs.length });
 });
 
-// --- DEVICE LOCK & PAIRING ---
 app.get("/api/device-check", checkDevice, (req, res) => res.json({ ok: true }));
 
 app.post("/api/device-pair", (req, res) => {
   const { pairingCode, deviceId, label } = req.body || {};
   const db = readDb();
-  if (String(pairingCode || "").trim() !== String(db.settings.pairingCode)) {
-    return res.status(401).json({ error: "Invalid pairing code" });
-  }
+  if (String(pairingCode || "").trim() !== String(db.settings.pairingCode)) return res.status(401).json({ error: "Invalid pairing code" });
   const cleanId = String(deviceId || "").trim();
   if (!cleanId) return res.status(400).json({ error: "deviceId required" });
   if (!isDeviceAllowed(db.settings.allowedDevices, cleanId)) {
@@ -318,11 +314,7 @@ app.post("/api/device-pair", (req, res) => {
 
 app.get("/api/device-lock", requireAdmin, (req, res) => {
   const db = readDb();
-  res.json({
-    deviceLock: db.settings.deviceLock,
-    allowedDevices: db.settings.allowedDevices,
-    pairingCode: db.settings.pairingCode
-  });
+  res.json({ deviceLock: db.settings.deviceLock, allowedDevices: db.settings.allowedDevices, pairingCode: db.settings.pairingCode });
 });
 
 app.post("/api/device-lock", requireAdmin, (req, res) => {
@@ -340,7 +332,6 @@ app.post("/api/device-lock", requireAdmin, (req, res) => {
   res.json({ ok: true, deviceLock: db.settings.deviceLock, allowedDevices: db.settings.allowedDevices, pairingCode: db.settings.pairingCode });
 });
 
-// --- STAFF ---
 app.get("/api/staff", requireAdmin, (req, res) => res.json(readDb().staff));
 
 app.post("/api/staff", requireAdmin, (req, res) => {
@@ -368,7 +359,6 @@ app.put("/api/staff/:id", requireAdmin, (req, res) => {
   const db = readDb();
   const idx = db.staff.findIndex(s => String(s.id) === String(req.params.id));
   if (idx === -1) return res.status(404).json({ error: "Not found" });
-
   const prev = db.staff[idx];
   db.staff[idx] = {
     ...prev,
@@ -390,37 +380,29 @@ app.delete("/api/staff/:id", requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
-// --- PUNCH SCREEN ---
 app.get("/api/staff-descriptors", checkDevice, (req, res) => {
   const db = readDb();
-  const list = db.staff
-    .filter(s => s.active !== 0 && Array.isArray(s.descriptor))
-    .map(s => ({ id: s.id, name: s.name, designation: s.designation || "", photo: s.photo || "", descriptor: s.descriptor }));
-  res.json(list);
+  res.json(
+    db.staff
+      .filter(s => s.active !== 0 && Array.isArray(s.descriptor))
+      .map(s => ({ id: s.id, name: s.name, designation: s.designation || "", photo: s.photo || "", descriptor: s.descriptor }))
+  );
 });
 
 app.get("/api/working-staff", checkDevice, (req, res) => {
   const db = readDb();
   const today = istParts().dateStr;
   const byStaff = new Map();
-
   for (const l of db.logs) {
     if (l.date !== today) continue;
     const prev = byStaff.get(l.staffId);
     if (!prev || l.ts > prev.ts) byStaff.set(l.staffId, l);
   }
-
   const working = [];
   for (const [staffId, lastLog] of byStaff.entries()) {
     if (lastLog.type === "IN") {
       const s = db.staff.find(x => String(x.id) === String(staffId));
-      working.push({
-        staffId,
-        name: s?.name || lastLog.name,
-        designation: s?.designation || "",
-        photo: s?.photo || lastLog.photo || "",
-        in_time: lastLog.time
-      });
+      working.push({ staffId, name: s?.name || lastLog.name, designation: s?.designation || "", photo: s?.photo || lastLog.photo || "", in_time: lastLog.time });
     }
   }
   res.json(working);
@@ -482,7 +464,9 @@ app.get("/api/logs", requireAdmin, (req, res) => {
 
 app.get("/admin", (req, res) => res.sendFile(path.join(__dirname, "public", "admin.html")));
 
-app.listen(PORT, () => {
-  ensureDb();
-  console.log(`Server running on port ${PORT}, DB: ${DB_PATH}`);
-});
+initMongo()
+  .then(() => app.listen(PORT, () => console.log(`Server running on port ${PORT}`)))
+  .catch(err => {
+    console.error("MongoDB init failed:", err);
+    process.exit(1);
+  });
