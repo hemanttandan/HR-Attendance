@@ -219,7 +219,8 @@ function buildLogsPayload(db, month, filterDate = "") {
       }
     }
 
-    const totalPayableDays = present + (halfDay * 0.5) + weekOff - absent;
+    // Present + Week Off + Half Day (0.5 each)
+    const totalPayableDays = present + weekOff + (halfDay * 0.5);
     return {
       staffId: s.id,
       name: s.name,

@@ -305,7 +305,7 @@ function buildReportHtml(data) {
       return `<td style="text-align:center;line-height:1.25"><div>${remark}</div><div style="font-size:9px">${c.in_time}/${c.out_time}</div></td>`;
     }).join("");
 
-    const payable = m.totalDays ?? ((m.present ?? 0) + (m.halfDay ?? 0) * 0.5 + (m.weekOff ?? 0) - (m.absent ?? 0));
+    const payable = m.totalDays ?? ((m.present ?? 0) + (m.weekOff ?? 0) + (m.halfDay ?? 0) * 0.5);
     return `<tr><td>${m.name}</td>${dayCells}<td>${m.present ?? 0}</td><td>${m.halfDay ?? 0}</td><td>${m.absent ?? 0}</td><td>${m.weekOff ?? 0}</td><td>${payable}</td></tr>`;
   }).join("");
 
