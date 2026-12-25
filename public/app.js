@@ -4,6 +4,15 @@ let modelsReady = false;
 let camStream = null;
 let lastReportData = null;
 
+function getDeviceId() {
+  let id = localStorage.getItem("hr_device_id");
+  if (!id) {
+    id = "DEV-" + Math.random().toString(36).slice(2, 10).toUpperCase();
+    localStorage.setItem("hr_device_id", id);
+  }
+  return id;
+}
+
 function dist(a, b) {
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return Infinity;
   return Math.hypot(...a.map((v, i) => v - b[i]));
@@ -40,11 +49,9 @@ function capturePhoto() {
   const video = document.getElementById("cam");
   if (!video || !video.videoWidth) return "";
   const c = document.createElement("canvas");
-  c.width = 160;
-  c.height = 120;
+  c.width = 160; c.height = 120;
   const ctx = c.getContext("2d");
-  ctx.translate(c.width, 0);
-  ctx.scale(-1, 1);
+  ctx.translate(c.width, 0); ctx.scale(-1, 1);
   ctx.drawImage(video, 0, 0, c.width, c.height);
   return c.toDataURL("image/jpeg", 0.55);
 }
@@ -61,60 +68,63 @@ async function getDescriptor() {
 function istNowInputValues() {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",
-    year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hour12: false
+    year: "numeric", month: "2-digit", day: "2-digit"
   }).formatToParts(new Date());
   const get = t => parts.find(p => p.type === t).value;
-  const month = `${get("year")}-${get("month")}`;
-  const dt = `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
-  return { month, dt };
+  return { month: `${get("year")}-${get("month")}`, date: `${get("year")}-${get("month")}-${get("day")}` };
 }
+
+window.zoomPhoto = function (src) {
+  if (!src) return;
+  let modal = document.getElementById("photoZoomModal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "photoZoomModal";
+    modal.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;z-index:9999;cursor:pointer;";
+    modal.innerHTML = `<img id="zoomImg" style="max-width:90vw;max-height:90vh;border-radius:12px;border:3px solid #fff;">`;
+    modal.onclick = () => (modal.style.display = "none");
+    document.body.appendChild(modal);
+  }
+  document.getElementById("zoomImg").src = src;
+  modal.style.display = "flex";
+};
 
 // ---------------- ADMIN ----------------
 window.unlock = async function () {
   pin = document.getElementById("pin").value.trim();
-  const res = await fetch("/api/admin/verify", {
-    method: "POST",
-    headers: { "x-admin-pin": pin }
-  });
+  const res = await fetch("/api/admin/verify", { method: "POST", headers: { "x-admin-pin": pin } });
   if (!res.ok) return alert("Wrong PIN");
 
   document.getElementById("lockBox").style.display = "none";
   document.getElementById("appShell").style.display = "flex";
   document.getElementById("logoutBtn").style.display = "inline-block";
 
-  const { month, dt } = istNowInputValues();
-  document.getElementById("monthPicker").value = month;
-  document.getElementById("manualTime").value = dt;
+  const { month, date } = istNowInputValues();
+  if (document.getElementById("monthPicker")) document.getElementById("monthPicker").value = month;
+  if (document.getElementById("manualDate")) document.getElementById("manualDate").value = date;
 
   await Promise.allSettled([
-    (async () => {
-      await initModels();
-      await startCam();
-    })(),
+    (async () => { await initModels(); await startCam(); })(),
     loadStaff(),
-    loadLogs()
+    loadLogs(),
+    loadDeviceLock()
   ]);
 };
 
-window.logout = function () {
-  pin = "";
-  stopCam();
-  location.href = "/";
-};
+window.logout = function () { pin = ""; stopCam(); location.href = "/"; };
 
 window.showTab = async function (tab) {
-  for (const t of ["add", "dir", "logs"]) {
-    document.getElementById(`tab-${t}`).style.display = t === tab ? "block" : "none";
-    document.getElementById(`nav-${t}`).classList.toggle("active", t === tab);
+  for (const t of ["add", "dir", "logs", "device"]) {
+    const el = document.getElementById(`tab-${t}`);
+    const nav = document.getElementById(`nav-${t}`);
+    if (el) el.style.display = t === tab ? "block" : "none";
+    if (nav) nav.classList.toggle("active", t === tab);
   }
   if (tab === "add") await startCam();
   else stopCam();
   if (tab === "dir") await loadStaff();
-  if (tab === "logs") {
-    await loadStaff();
-    await loadLogs();
-  }
+  if (tab === "logs") { await loadStaff(); await loadLogs(); }
+  if (tab === "device") await loadDeviceLock();
 };
 
 window.toggleCam = async function () {
@@ -146,26 +156,18 @@ async function loadStaff() {
   try {
     const res = await fetch("/api/staff", { headers: { "x-admin-pin": pin } });
     if (!res.ok) return;
-    const data = await res.json();
-    const list = Array.isArray(data) ? data : (Array.isArray(data?.staff) ? data.staff : []);
-
+    const list = await res.json();
     const sel = document.getElementById("manualStaff");
-    if (sel) {
-      sel.innerHTML = list.map(s => `<option value="${s.id}">${s.name}</option>`).join("");
-    }
+    if (sel) sel.innerHTML = list.map(s => `<option value="${s.id}">${s.name}</option>`).join("");
 
     const tbody = document.getElementById("staffBody");
     if (!tbody) return;
     tbody.innerHTML = list.map(s => `
       <tr>
-        <td>${s.photo ? `<img class="thumb" src="${s.photo}">` : "-"}</td>
+        <td>${s.photo ? `<img class="thumb" style="cursor:zoom-in" onclick="zoomPhoto('${s.photo}')" src="${s.photo}">` : "-"}</td>
         <td>${s.name}</td>
         <td>${s.mobile || "-"}</td>
-        <td>
-          <button class="secondary" onclick="toggleActive('${s.id}', ${s.active ? 0 : 1})">
-            ${s.active ? "Active" : "Inactive"}
-          </button>
-        </td>
+        <td><button class="secondary" onclick="toggleActive('${s.id}', ${s.active ? 0 : 1})">${s.active ? "Active" : "Inactive"}</button></td>
         <td>
           <button onclick="editStaff('${s.id}', '${encodeURIComponent(s.name)}', '${encodeURIComponent(s.mobile || "")}')">Edit</button>
           <button class="danger" onclick="deleteStaff('${s.id}')">Delete</button>
@@ -191,33 +193,47 @@ window.editStaff = async function (id, encName, encMobile) {
   if (name === null) return;
   const mobile = prompt("Mobile No.:", decodeURIComponent(encMobile));
   if (mobile === null) return;
+
+  let photo = "";
+  if (confirm("Photo bhi update karna hai?")) {
+    photo = await new Promise(resolve => {
+      const inp = document.createElement("input");
+      inp.type = "file"; inp.accept = "image/*";
+      inp.onchange = () => {
+        const f = inp.files[0];
+        if (!f) return resolve("");
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.readAsDataURL(f);
+      };
+      inp.click();
+    });
+  }
+
   await fetch(`/api/staff/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", "x-admin-pin": pin },
-    body: JSON.stringify({ name, mobile })
+    body: JSON.stringify({ name, mobile, ...(photo ? { photo } : {}) })
   });
   await loadStaff();
 };
 
 window.deleteStaff = async function (id) {
   if (!confirm("Delete staff?")) return;
-  await fetch(`/api/staff/${id}`, {
-    method: "DELETE",
-    headers: { "x-admin-pin": pin }
-  });
+  await fetch(`/api/staff/${id}`, { method: "DELETE", headers: { "x-admin-pin": pin } });
   await loadStaff();
 };
 
 window.manualPunch = async function () {
   const staffId = document.getElementById("manualStaff").value;
-  const type = document.getElementById("manualType").value;
-  const datetimeLocal = document.getElementById("manualTime").value;
+  const date = document.getElementById("manualDate").value;
+  const status = document.getElementById("manualStatus").value;
   const res = await fetch("/api/manual-punch", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-admin-pin": pin },
-    body: JSON.stringify({ staffId, type, datetimeLocal })
+    body: JSON.stringify({ staffId, date, status })
   });
-  if (!res.ok) return alert("Manual punch failed");
+  if (!res.ok) return alert("Manual entry failed");
   await loadLogs();
 };
 
@@ -225,22 +241,19 @@ async function loadLogs() {
   const tbody = document.getElementById("logsBody");
   try {
     const month = document.getElementById("monthPicker")?.value || "";
-    const res = await fetch(`/api/logs?month=${encodeURIComponent(month)}`, {
+    const date = document.getElementById("dateFilter")?.value || "";
+    const res = await fetch(`/api/logs?month=${encodeURIComponent(month)}&date=${encodeURIComponent(date)}`, {
       headers: { "x-admin-pin": pin }
     });
-    if (!res.ok) {
-      if (tbody) tbody.innerHTML = `<tr><td colspan="6">Logs load nahi ho paye (${res.status})</td></tr>`;
-      return;
-    }
+    if (!res.ok) return;
     const data = await res.json();
-    lastReportData = data && typeof data === "object" ? data : null;
-    const rows = Array.isArray(data?.rows) ? data.rows : (Array.isArray(data) ? data : []);
-
+    lastReportData = data;
+    const rows = Array.isArray(data?.rows) ? data.rows : [];
     if (!tbody) return;
     tbody.innerHTML = rows.map(r => `
       <tr>
-        <td>${r.in_photo ? `<img class="thumb" src="${r.in_photo}">` : "-"}</td>
-        <td>${r.out_photo ? `<img class="thumb" src="${r.out_photo}">` : "-"}</td>
+        <td>${r.in_photo ? `<img class="thumb" style="cursor:zoom-in" onclick="zoomPhoto('${r.in_photo}')" src="${r.in_photo}">` : "-"}</td>
+        <td>${r.out_photo ? `<img class="thumb" style="cursor:zoom-in" onclick="zoomPhoto('${r.out_photo}')" src="${r.out_photo}">` : "-"}</td>
         <td>${r.name} <span style="color:#64748b;font-size:11px">(${r.date})</span></td>
         <td>${r.in_time || "-"}</td>
         <td>${r.out_time || "-"}</td>
@@ -249,7 +262,6 @@ async function loadLogs() {
     `).join("");
   } catch (err) {
     console.error("loadLogs failed:", err);
-    if (tbody) tbody.innerHTML = `<tr><td colspan="6">Logs load error</td></tr>`;
   }
 }
 
@@ -258,42 +270,19 @@ function buildReportHtml(data) {
   const matrix = Array.isArray(data?.matrix) ? data.matrix : [];
   const dayHeaders = days.map(d => `<th>${d}</th>`).join("");
   const bodyRows = matrix.map(m => {
-    const cells = m?.cells || {};
     const dayCells = days.map(d => {
-      const c = cells[d] || { in_time: "-", out_time: "-" };
-      return `<td style="text-align:center;line-height:1.25"><div>${c.in_time}</div><div style="border-top:1px dashed #cbd5e1">${c.out_time}</div></td>`;
+      const c = m.cells[d] || { in_time: "-", out_time: "-", status: "Absent" };
+      const remark = c.status === "Week Off" ? "WO" : c.status === "Absent" ? "A" : c.status === "Half Day" ? "HD" : "P";
+      return `<td style="text-align:center;line-height:1.25"><div>${remark}</div><div style="font-size:9px">${c.in_time}/${c.out_time}</div></td>`;
     }).join("");
-    return `
-      <tr>
-        <td>${m.name}</td>
-        ${dayCells}
-        <td>${m.present ?? 0}</td>
-        <td>${m.halfDay ?? 0}</td>
-        <td>${m.absent ?? 0}</td>
-        <td>${m.totalDays ?? 0}</td>
-      </tr>`;
+    return `<tr><td>${m.name}</td>${dayCells}<td>${m.present ?? 0}</td><td>${m.halfDay ?? 0}</td><td>${m.absent ?? 0}</td><td>${m.weekOff ?? 0}</td><td>${m.totalDays ?? 0}</td></tr>`;
   }).join("");
-
-  return `
-    <html><head><meta charset="utf-8"><style>
-      table{border-collapse:collapse;font-family:Arial,sans-serif;font-size:11px}
-      th,td{border:1px solid #333;padding:4px;white-space:nowrap}
-      th{background:#eef2ff}
-    </style></head><body>
-      <h3>HR Attendance — ${data?.month || ""}</h3>
-      <table>
-        <thead>
-          <tr><th>Name</th>${dayHeaders}<th>Present</th><th>Half Day</th><th>Absent</th><th>Total Day</th></tr>
-        </thead>
-        <tbody>${bodyRows}</tbody>
-      </table>
-    </body></html>`;
+  return `<html><head><meta charset="utf-8"><style>table{border-collapse:collapse;font-family:Arial,sans-serif;font-size:11px}th,td{border:1px solid #333;padding:4px;white-space:nowrap}th{background:#eef2ff}</style></head><body><h3>HR Attendance — ${data?.month || ""}</h3><table><thead><tr><th>Name</th>${dayHeaders}<th>Present</th><th>Half Day</th><th>Absent</th><th>Week Off</th><th>Total Day</th></tr></thead><tbody>${bodyRows}</tbody></table></body></html>`;
 }
 
 window.exportExcel = function () {
   if (!lastReportData) return;
-  const html = buildReportHtml(lastReportData);
-  const blob = new Blob([html], { type: "application/vnd.ms-excel;charset=utf-8;" });
+  const blob = new Blob([buildReportHtml(lastReportData)], { type: "application/vnd.ms-excel;charset=utf-8;" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = `attendance-${lastReportData.month || "report"}.xls`;
@@ -304,63 +293,138 @@ window.exportPdf = function () {
   if (!lastReportData) return;
   const w = window.open("", "_blank");
   w.document.write(buildReportHtml(lastReportData));
-  w.document.close();
-  w.focus();
-  w.print();
+  w.document.close(); w.focus(); w.print();
+};
+
+// ---------------- DEVICE LOCK & ADMIN PIN ----------------
+async function loadDeviceLock() {
+  const el = document.getElementById("deviceLockStatus");
+  if (!el) return;
+  const res = await fetch("/api/device-lock", { headers: { "x-admin-pin": pin } });
+  if (!res.ok) return;
+  const data = await res.json();
+  const listHtml = (data.allowedDevices || []).map(d => {
+    const id = typeof d === "string" ? d : d.id;
+    const label = typeof d === "string" ? "Device" : (d.label || "Device");
+    return `<div style="margin:6px 0"><strong>${label}</strong> (${id}) <button class="danger" style="padding:3px 8px;font-size:11px" onclick="removeDevice('${id}')">Remove</button></div>`;
+  }).join("") || "<div>None</div>";
+
+  el.innerHTML = `
+    <p>Current Device ID: <span class="code-pill">${getDeviceId()}</span></p>
+    <p>Lock Status: <strong>${data.deviceLock ? "ON" : "OFF"}</strong></p>
+    <p>Pairing Code: <span class="code-pill">${data.pairingCode || "-"}</span>
+      <button class="secondary" style="padding:4px 10px;font-size:12px" onclick="rotatePairingCode()">New Code</button>
+    </p>
+    <div class="toolbar">
+      <button onclick="setDeviceLock(${!data.deviceLock})">${data.deviceLock ? "Disable Lock" : "Enable Lock"}</button>
+      <button onclick="authorizeThisDevice()">Authorize This Device</button>
+    </div>
+    <div style="margin-top:12px"><strong>Allowed Devices:</strong>${listHtml}</div>
+  `;
+}
+
+window.setDeviceLock = async function (enable) {
+  await fetch("/api/device-lock", { method: "POST", headers: { "Content-Type": "application/json", "x-admin-pin": pin }, body: JSON.stringify({ deviceLock: enable }) });
+  await loadDeviceLock();
+};
+window.authorizeThisDevice = async function () {
+  await fetch("/api/device-lock", { method: "POST", headers: { "Content-Type": "application/json", "x-admin-pin": pin }, body: JSON.stringify({ addDeviceId: getDeviceId(), addLabel: "Admin Browser" }) });
+  await loadDeviceLock();
+};
+window.removeDevice = async function (id) {
+  await fetch("/api/device-lock", { method: "POST", headers: { "Content-Type": "application/json", "x-admin-pin": pin }, body: JSON.stringify({ removeDeviceId: id }) });
+  await loadDeviceLock();
+};
+window.rotatePairingCode = async function () {
+  await fetch("/api/device-lock", { method: "POST", headers: { "Content-Type": "application/json", "x-admin-pin": pin }, body: JSON.stringify({ rotateCode: true }) });
+  await loadDeviceLock();
+};
+
+window.changeAdminPin = async function () {
+  const currentPin = document.getElementById("currentAdminPin")?.value.trim() || "";
+  const newPin = document.getElementById("newAdminPin")?.value.trim() || "";
+  const msg = document.getElementById("pinChangeMsg");
+
+  const res = await fetch("/api/admin/change-pin", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-admin-pin": pin },
+    body: JSON.stringify({ currentPin, newPin })
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (msg) { msg.style.color = "#dc2626"; msg.textContent = out.error || "PIN update nahi hua"; }
+    return;
+  }
+  pin = newPin;
+  document.getElementById("currentAdminPin").value = "";
+  document.getElementById("newAdminPin").value = "";
+  if (msg) { msg.style.color = "#16a34a"; msg.textContent = "Admin PIN update ho gaya!"; }
 };
 
 // ---------------- PUNCH SCREEN ----------------
+window.pairThisDevice = async function () {
+  const pairingCode = document.getElementById("pairCodeInput")?.value.trim() || "";
+  const label = document.getElementById("pairLabelInput")?.value.trim() || "Kiosk Device";
+  const msg = document.getElementById("pairMsg");
+
+  const res = await fetch("/api/device-pair", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pairingCode, deviceId: getDeviceId(), label })
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (msg) msg.textContent = out.error || "Pairing failed";
+    return;
+  }
+  location.reload();
+};
+
 async function loadWorkingStaff() {
   const el = document.getElementById("workingList");
   if (!el) return;
-  try {
-    const res = await fetch("/api/working-staff");
-    if (!res.ok) return;
-    const data = await res.json();
-    const list = Array.isArray(data) ? data : [];
-    if (!list.length) {
-      el.innerHTML = `<div class="meta">Abhi koi working nahi hai</div>`;
-      return;
-    }
-    el.innerHTML = list.map(w => `
-      <div class="work-item">
-        <img class="avatar" src="${w.photo || ""}">
-        <div>
-          <div><strong>${w.name}</strong></div>
-          <div class="meta">IN: ${w.in_time}</div>
-        </div>
-        <span class="badge">Working</span>
-      </div>
-    `).join("");
-  } catch (err) {
-    console.error("loadWorkingStaff failed:", err);
-  }
+  const res = await fetch("/api/working-staff", { headers: { "x-device-id": getDeviceId() } });
+  if (!res.ok) return;
+  const list = await res.json();
+  el.innerHTML = list.length
+    ? list.map(w => `<div class="work-item"><img class="avatar" src="${w.photo || ""}"><div style="flex:1"><div><strong>${w.name}</strong></div><div class="meta">IN: ${w.in_time}</div></div><span class="badge">Working</span></div>`).join("")
+    : `<div class="meta">Abhi koi working nahi hai</div>`;
 }
 
 (async function () {
   if (document.getElementById("pin")) return;
 
+  const pairBox = document.getElementById("pairBox");
+  const punchApp = document.getElementById("punchApp");
   const status = document.getElementById("status");
+  const ring = document.getElementById("faceRing");
+  const avatar = document.getElementById("punchAvatar");
+  const nameEl = document.getElementById("punchName");
+
+  // Check device authorization BEFORE starting camera
+  const checkRes = await fetch("/api/device-check", { headers: { "x-device-id": getDeviceId() } });
+  if (checkRes.status === 403) {
+    if (punchApp) punchApp.style.display = "none";
+    if (pairBox) pairBox.style.display = "block";
+    return;
+  }
+
   await initModels();
   await startCam();
   await loadWorkingStaff();
   setInterval(loadWorkingStaff, 10000);
 
-  let staff = [];
-  try {
-    const staffRes = await fetch("/api/staff-descriptors");
-    if (staffRes.ok) {
-      const data = await staffRes.json();
-      staff = Array.isArray(data) ? data : [];
-    }
-  } catch (err) {
-    console.error("staff-descriptors failed:", err);
-  }
+  const staffRes = await fetch("/api/staff-descriptors", { headers: { "x-device-id": getDeviceId() } });
+  const staff = staffRes.ok ? await staffRes.json() : [];
   if (status) status.textContent = "Ready — camera ke samne aao";
 
   setInterval(async () => {
+    if (!camStream) return;
     const desc = await getDescriptor();
-    if (!desc || !staff.length) return;
+    if (!desc) {
+      if (ring) ring.classList.remove("matched");
+      return;
+    }
     let best = null;
     for (const s of staff) {
       if (!Array.isArray(s.descriptor)) continue;
@@ -368,16 +432,21 @@ async function loadWorkingStaff() {
       if (!best || d < best.d) best = { s, d };
     }
     if (best && best.d < 0.55) {
+      if (ring) ring.classList.add("matched");
       const photo = capturePhoto();
       const r = await fetch("/api/punch", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-device-id": getDeviceId() },
         body: JSON.stringify({ staffId: best.s.id, name: best.s.name, photo })
       });
       if (!r.ok) return;
       const out = await r.json();
-      if (status) status.textContent = `${best.s.name}: ${out.type} (${out.status})`;
+      if (avatar) avatar.src = photo || best.s.photo || "";
+      if (nameEl) nameEl.textContent = best.s.name;
+      if (status) status.textContent = `${out.status} (${out.type}) | ${out.time || ""}`;
       await loadWorkingStaff();
+    } else if (ring) {
+      ring.classList.remove("matched");
     }
   }, 2000);
 })();

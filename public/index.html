@@ -1,52 +1,96 @@
 ﻿<!doctype html>
 <html lang="en">
 <head>
+  <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>HR Attendance</title>
+  <title>Face Attendance</title>
+  <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+  <script defer src="/app.js"></script>
   <style>
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; background: #f4f6f9; color: #111827; }
-    header {
-      background: #0f172a; color: #fff; padding: 14px 18px;
-      display: flex; justify-content: space-between; align-items: center;
+    * { box-sizing: border-box; font-family: Arial, sans-serif; }
+    body {
+      margin: 0; min-height: 100vh; color: #0f172a;
+      background: radial-gradient(circle at center, #2563eb 0%, #1d4ed8 45%, #1e40af 100%);
+      display: flex; flex-direction: column; align-items: center; padding: 14px;
     }
-    header a { color: #93c5fd; text-decoration: none; font-weight: 600; }
-    main { max-width: 540px; margin: 16px auto; padding: 0 14px; }
-    .card {
-      background: #fff; border-radius: 12px; padding: 14px;
-      box-shadow: 0 2px 10px rgba(0,0,0,.06); margin-bottom: 14px;
+    .phone {
+      width: 100%; max-width: 420px; background: #fff; border-radius: 24px;
+      overflow: hidden; box-shadow: 0 20px 50px rgba(0,0,0,.35);
     }
-    video#cam {
-      width: 100%; border-radius: 10px; background: #000;
-      transform: scaleX(-1);
+    .topbar {
+      background: #1e293b; color: #fff; padding: 10px 14px;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
     }
-    #status { font-weight: 600; margin: 10px 0 0; }
-    .work-item {
-      display: flex; align-items: center; gap: 10px;
-      padding: 8px 0; border-bottom: 1px solid #e5e7eb;
+    .topbar a, .topbar button {
+      color: #fff; background: #334155; border: 0; border-radius: 8px;
+      padding: 6px 10px; font-size: 12px; text-decoration: none; cursor: pointer;
     }
-    .work-item:last-child { border-bottom: none; }
-    .avatar { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; background: #e5e7eb; transform: scaleX(-1); }
-    .badge { margin-left: auto; background: #dcfce7; color: #166534; padding: 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-    .meta { font-size: 12px; color: #6b7280; }
+    .cam-wrap { position: relative; background: #0f172a; height: 320px; }
+    video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: block; }
+    .ring {
+      position: absolute; inset: 18px; border-radius: 20px;
+      border: 3px solid rgba(255,255,255,.35); pointer-events: none; transition: .2s;
+    }
+    .ring.matched { border-color: #22c55e; box-shadow: 0 0 0 6px rgba(34,197,94,.25); }
+    .result-card { padding: 16px; text-align: center; background: #fff; }
+    .avatar-round {
+      width: 74px; height: 74px; border-radius: 50%; object-fit: cover;
+      border: 3px solid #22c55e; margin: -52px auto 8px; display: block; background: #e2e8f0;
+    }
+    .name { font-size: 20px; font-weight: 700; margin: 4px 0; }
+    .sub { font-size: 13px; color: #475569; display: flex; justify-content: center; gap: 6px; align-items: center; }
+    .tick { color: #16a34a; font-weight: 700; }
+    .working-box { width: 100%; max-width: 420px; margin-top: 14px; background: #fff; border-radius: 16px; padding: 12px; }
+    .working-title { font-size: 13px; font-weight: 700; margin-bottom: 8px; color: #0f172a; }
+    .work-item { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid #f1f5f9; }
+    .avatar { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; background: #e2e8f0; }
+    .meta { font-size: 12px; color: #64748b; }
+    .badge { margin-left: auto; background: #dcfce7; color: #166534; font-size: 11px; padding: 3px 8px; border-radius: 999px; }
+    .pair-card {
+      width: 100%; max-width: 400px; background: #fff; border-radius: 20px;
+      padding: 24px; margin-top: 40px; box-shadow: 0 20px 50px rgba(0,0,0,.35); text-align: center;
+    }
+    .pair-card input { width: 100%; padding: 10px; margin: 6px 0; border: 1px solid #cbd5e1; border-radius: 8px; }
+    .pair-card button { width: 100%; padding: 10px; background: #2563eb; color: #fff; border: 0; border-radius: 8px; font-weight: 700; cursor: pointer; margin-top: 6px; }
   </style>
 </head>
 <body>
-  <header>
-    <strong>HR Attendance</strong>
-    <a href="/admin">Admin Panel</a>
-  </header>
-  <main>
-    <div class="card">
-      <video id="cam" autoplay playsinline muted></video>
-      <p id="status">Loading models...</p>
+  <!-- Pairing Screen (shown if device is locked & not yet paired / data cleared) -->
+  <div id="pairBox" class="pair-card" style="display:none">
+    <h3>Device Pairing Required</h3>
+    <p class="meta">Yeh device authorized nahi hai. Admin panel ke <strong>Device Lock</strong> tab se Pairing Code daalo.</p>
+    <input id="pairCodeInput" placeholder="Pairing Code (e.g. PAIR-1A2B3C)">
+    <input id="pairLabelInput" placeholder="Device Name (e.g. Reception Phone)">
+    <button onclick="pairThisDevice()">Pair Device</button>
+    <div id="pairMsg" style="margin-top:10px;font-size:13px;color:#dc2626"></div>
+    <p style="margin-top:14px"><a href="/admin" style="color:#2563eb;font-size:13px">Open Admin Panel</a></p>
+  </div>
+
+  <!-- Punch Screen -->
+  <div id="punchApp" style="display:flex;flex-direction:column;align-items:center;width:100%">
+    <div class="phone">
+      <div class="topbar">
+        <strong>Face Punch</strong>
+        <div style="display:flex;gap:6px">
+          <button onclick="toggleCam()">Camera On/Off</button>
+          <a href="/admin">Admin View</a>
+        </div>
+      </div>
+      <div class="cam-wrap">
+        <video id="cam" autoplay muted playsinline></video>
+        <div id="faceRing" class="ring"></div>
+      </div>
+      <div class="result-card">
+        <img id="punchAvatar" class="avatar-round" src="" alt="">
+        <div id="punchName" class="name">Waiting...</div>
+        <div class="sub"><span class="tick">✓</span><span id="status">Checking device...</span></div>
+      </div>
     </div>
-    <div class="card">
-      <h3 style="margin:0 0 8px">Working Staff</h3>
-      <div id="workingList">Loading...</div>
+
+    <div class="working-box">
+      <div class="working-title">Working Staff (IN)</div>
+      <div id="workingList"></div>
     </div>
-  </main>
-  <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
-  <script defer src="/app.js"></script>
+  </div>
 </body>
 </html>

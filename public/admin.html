@@ -1,37 +1,32 @@
 ﻿<!doctype html>
 <html lang="en">
 <head>
+  <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>HR Attendance — Admin</title>
+  <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+  <script defer src="/app.js"></script>
   <style>
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; background: #f4f6f9; color: #111827; }
-    header {
-      background: #0f172a; color: #fff; padding: 14px 18px;
-      display: flex; justify-content: space-between; align-items: center;
-    }
-    button { padding: 8px 12px; border: 0; border-radius: 8px; background: #2563eb; color: #fff; cursor: pointer; font-weight: 600; }
+    * { box-sizing: border-box; font-family: Arial, sans-serif; }
+    body { margin: 0; background: #f1f5f9; color: #0f172a; }
+    header { background: #0f172a; color: #fff; padding: 12px 18px; display: flex; justify-content: space-between; align-items: center; }
+    #lockBox { max-width: 360px; margin: 80px auto; background: #fff; padding: 24px; border-radius: 12px; display: flex; gap: 8px; }
+    #appShell { display: none; min-height: calc(100vh - 54px); }
+    aside { width: 210px; background: #1e293b; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+    aside button { background: transparent; color: #cbd5e1; border: 0; padding: 10px 12px; text-align: left; border-radius: 8px; cursor: pointer; }
+    aside button.active { background: #2563eb; color: #fff; }
+    main { flex: 1; padding: 20px; }
+    .card { background: #fff; padding: 16px; border-radius: 12px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+    button { background: #2563eb; color: #fff; border: 0; padding: 8px 12px; border-radius: 8px; cursor: pointer; }
     button.secondary { background: #475569; }
     button.danger { background: #dc2626; }
-    input, select { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; }
-    .lock { max-width: 360px; margin: 60px auto; background: #fff; padding: 20px; border-radius: 12px; display: flex; gap: 8px; }
-    .layout { display: flex; min-height: calc(100vh - 56px); }
-    aside { width: 210px; background: #1e293b; color: #fff; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
-    aside button { background: transparent; text-align: left; width: 100%; }
-    aside button.active { background: #2563eb; }
-    main { flex: 1; padding: 16px; overflow: auto; }
-    .card { background: #fff; padding: 14px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,.05); }
-    video#cam { width: 100%; max-width: 340px; border-radius: 10px; background: #000; transform: scaleX(-1); }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
-    th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; }
-    th { background: #f1f5f9; }
-    .thumb { width: 42px; height: 42px; border-radius: 6px; object-fit: cover; background: #e2e8f0; }
-    .row-form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-    @media (max-width: 720px) {
-      .layout { flex-direction: column; }
-      aside { width: 100%; flex-direction: row; overflow-x: auto; }
-      aside button { width: auto; white-space: nowrap; }
-    }
+    input, select { padding: 8px; border: 1px solid #cbd5e1; border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { border-bottom: 1px solid #e2e8f0; padding: 8px; text-align: left; font-size: 13px; }
+    .thumb { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; }
+    video { width: 320px; max-width: 100%; border-radius: 12px; background: #000; transform: scaleX(-1); }
+    .code-pill { background: #e0e7ff; color: #1e3a8a; padding: 4px 10px; border-radius: 8px; font-family: monospace; font-weight: 700; }
   </style>
 </head>
 <body>
@@ -40,70 +35,79 @@
     <button id="logoutBtn" class="danger" style="display:none" onclick="logout()">Logout</button>
   </header>
 
-  <div id="lockBox" class="lock">
+  <div id="lockBox">
     <input id="pin" type="password" placeholder="Admin PIN" style="flex:1">
     <button onclick="unlock()">Unlock</button>
   </div>
 
-  <div id="appShell" class="layout" style="display:none">
+  <div id="appShell">
     <aside>
       <button id="nav-add" class="active" onclick="showTab('add')">Add Staff</button>
       <button id="nav-dir" onclick="showTab('dir')">Staff Directory</button>
       <button id="nav-logs" onclick="showTab('logs')">Punch Log</button>
+      <button id="nav-device" onclick="showTab('device')">Device Lock</button>
     </aside>
 
     <main>
-      <section id="tab-add" class="card">
+      <div id="tab-add" class="card">
         <h3>Add Staff</h3>
-        <div class="row-form">
-          <input id="name" placeholder="Staff Name">
-          <input id="mobile" placeholder="Mobile No.">
-          <button type="button" class="secondary" onclick="toggleCam()">Camera On/Off</button>
-          <button type="button" onclick="enroll()">Save Face & Staff</button>
+        <div class="toolbar">
+          <input id="name" placeholder="Name">
+          <input id="mobile" placeholder="Mobile">
+          <button class="secondary" onclick="toggleCam()">Camera On/Off</button>
+          <button onclick="enroll()">Save Face & Staff</button>
         </div>
-        <video id="cam" autoplay playsinline muted></video>
-        <p id="enrollStatus" style="font-size:13px;color:#475569"></p>
-      </section>
+        <video id="cam" autoplay muted playsinline></video>
+        <div id="enrollStatus" style="margin-top:8px;color:#16a34a"></div>
+      </div>
 
-      <section id="tab-dir" class="card" style="display:none">
+      <div id="tab-dir" class="card" style="display:none">
         <h3>Staff Directory</h3>
         <table>
-          <thead>
-            <tr><th>Photo</th><th>Name</th><th>Mobile</th><th>Status</th><th>Actions</th></tr>
-          </thead>
+          <thead><tr><th>Photo</th><th>Name</th><th>Mobile</th><th>Status</th><th>Action</th></tr></thead>
           <tbody id="staffBody"></tbody>
         </table>
-      </section>
+      </div>
 
-      <section id="tab-logs" class="card" style="display:none">
+      <div id="tab-logs" class="card" style="display:none">
         <h3>Punch Log</h3>
-        <div class="row-form">
+        <div class="toolbar">
           <input id="monthPicker" type="month" onchange="loadLogs()">
-          <button type="button" onclick="exportExcel()">Export Excel</button>
-          <button type="button" class="secondary" onclick="exportPdf()">Export PDF</button>
+          <input id="dateFilter" type="date" onchange="loadLogs()">
+          <button onclick="exportExcel()">Export Excel</button>
+          <button class="secondary" onclick="exportPdf()">Export PDF</button>
         </div>
-
-        <div class="row-form" style="border-top:1px solid #e2e8f0;padding-top:10px">
+        <div class="toolbar">
           <select id="manualStaff"></select>
-          <select id="manualType">
-            <option value="IN">IN</option>
-            <option value="OUT">OUT</option>
+          <input id="manualDate" type="date">
+          <select id="manualStatus">
+            <option value="Present">Present</option>
+            <option value="Absent">Absent</option>
+            <option value="Week Off">Week Off</option>
           </select>
-          <input id="manualTime" type="datetime-local">
-          <button type="button" onclick="manualPunch()">Manual Punch</button>
+          <button onclick="manualPunch()">Save Attendance</button>
         </div>
-
         <table>
-          <thead>
-            <tr><th>IN Photo</th><th>OUT Photo</th><th>Name</th><th>IN Time</th><th>OUT Time</th><th>Status</th></tr>
-          </thead>
+          <thead><tr><th>IN Photo</th><th>OUT Photo</th><th>Name</th><th>IN Time</th><th>OUT Time</th><th>Status</th></tr></thead>
           <tbody id="logsBody"></tbody>
         </table>
-      </section>
+      </div>
+
+      <div id="tab-device" class="card" style="display:none">
+        <h3>Device Lock & Pairing</h3>
+        <div id="deviceLockStatus"></div>
+
+        <hr style="margin:20px 0;border:0;border-top:1px solid #e2e8f0">
+
+        <h3>Change Admin PIN</h3>
+        <div class="toolbar">
+          <input id="currentAdminPin" type="password" placeholder="Current PIN">
+          <input id="newAdminPin" type="password" placeholder="New PIN (min 4)">
+          <button onclick="changeAdminPin()">Update PIN</button>
+        </div>
+        <div id="pinChangeMsg" style="font-size:13px"></div>
+      </div>
     </main>
   </div>
-
-  <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
-  <script defer src="/app.js"></script>
 </body>
 </html>
