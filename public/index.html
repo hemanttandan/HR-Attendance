@@ -1,73 +1,89 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Face Attendance</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>HR Attendance</title>
   <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
   <script defer src="/app.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;800&family=Manrope:wght@400;600;700&display=swap" rel="stylesheet">
   <style>
-    * { box-sizing: border-box; font-family: Arial, sans-serif; }
-    body {
-      margin: 0; min-height: 100vh; color: #0f172a;
-      background: radial-gradient(circle at center, #2563eb 0%, #1d4ed8 45%, #1e40af 100%);
-      display: flex; flex-direction: column; align-items: center; padding: 14px;
-    }
-    .phone {
-      width: 100%; max-width: 420px; background: #fff; border-radius: 24px;
-      overflow: hidden; box-shadow: 0 20px 50px rgba(0,0,0,.35);
-    }
-    .topbar {
-      background: #1e293b; color: #fff; padding: 10px 14px;
-      display: flex; justify-content: space-between; align-items: center; gap: 8px;
-    }
-    .topbar a, .topbar button {
-      color: #fff; background: #334155; border: 0; border-radius: 8px;
-      padding: 6px 10px; font-size: 12px; text-decoration: none; cursor: pointer;
-    }
-    .cam-wrap { position: relative; background: #0f172a; height: 420px; z-index: 1; overflow: hidden; }
-    video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: block; }
-    .ring {
-      position: absolute; inset: 18px; border-radius: 20px;
-      border: 3px solid rgba(255,255,255,.35); pointer-events: none; transition: .2s; z-index: 2;
-    }
-    .ring.matched { border-color: #22c55e; box-shadow: 0 0 0 6px rgba(34,197,94,.25); }
-
-    .punch-overlay {
-      position: absolute; inset: 0; z-index: 4;
-      background: rgba(15, 23, 42, 0.9);
-      display: none; flex-direction: column; align-items: center; justify-content: center;
-      padding: 20px; text-align: center; color: #fff;
-      backdrop-filter: blur(4px);
-    }
-    .punch-overlay.show { display: flex; }
-    .overlay-avatar {
-      width: 132px; height: 132px; border-radius: 50%;
-      object-fit: cover; object-position: center top;
-      border: 4px solid #22c55e; background: #e2e8f0;
-      box-shadow: 0 10px 28px rgba(34, 197, 94, 0.35);
-      margin-bottom: 12px;
-    }
-    .overlay-name { font-size: 22px; font-weight: 700; margin-bottom: 6px; }
-    .overlay-sub {
-      font-size: 14px; color: #dcfce7;
-      background: rgba(22, 163, 74, 0.25); border: 1px solid #22c55e;
-      padding: 5px 12px; border-radius: 999px;
-    }
-
-    .working-box { width: 100%; max-width: 420px; margin-top: 14px; background: #fff; border-radius: 16px; padding: 12px; }
-    .working-title { font-size: 13px; font-weight: 700; margin-bottom: 8px; color: #0f172a; }
-    .work-item { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid #f1f5f9; }
-    .avatar { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; object-position: center top; background: #e2e8f0; }
-    .meta { font-size: 12px; color: #64748b; }
-    .badge { margin-left: auto; background: #dcfce7; color: #166534; font-size: 11px; padding: 3px 8px; border-radius: 999px; }
-
-    .pair-card {
-      width: 100%; max-width: 400px; background: #fff; border-radius: 20px;
-      padding: 24px; margin-top: 40px; box-shadow: 0 20px 50px rgba(0,0,0,.35); text-align: center;
-    }
-    .pair-card input { width: 100%; padding: 10px; margin: 6px 0; border: 1px solid #cbd5e1; border-radius: 8px; }
-    .pair-card button { width: 100%; padding: 10px; background: #2563eb; color: #fff; border: 0; border-radius: 8px; font-weight: 700; cursor: pointer; margin-top: 6px; }
+:root{--ink:#10262b;--machine:#143c45;--card:#f4e4b8;--paper:#fbfaf5;--line:#d9d5c6;--in:#1f8a5b;--out:#d2432f;--mute:#5d6f72}
+*{box-sizing:border-box;font-family:Manrope,system-ui,sans-serif}
+h3,.brand,.clock{font-family:'Sora',system-ui,sans-serif}
+button,.btn{border:0;border-radius:6px;padding:10px 16px;font-weight:700;cursor:pointer;background:var(--machine);color:#fff;text-decoration:none;box-shadow:0 3px 0 rgba(0,0,0,.3);font-size:13px}
+button:active{transform:translateY(2px);box-shadow:0 1px 0 rgba(0,0,0,.3)}
+:focus-visible{outline:3px solid #e8a317;outline-offset:2px}
+input,select{padding:11px 12px;border:2px solid var(--line);border-radius:6px;background:#fff;font-size:16px;min-width:0}
+body{margin:0;min-height:100vh;min-height:100dvh;background:var(--machine);color:var(--ink);padding:clamp(10px,2vw,28px)}
+#punchApp{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,380px);grid-template-rows:auto 1fr;gap:18px;max-width:1280px;margin:auto;height:calc(100vh - 56px);min-height:540px}
+.top{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:10px;color:#fff}
+.brand{font-size:24px;font-weight:800}
+.top div{display:flex;gap:8px}
+.top button,.top .btn{background:var(--card);color:var(--ink)}
+.cam-wrap{position:relative;overflow:hidden;background:#06171b;border-radius:18px;border:10px solid #0c2a31;min-height:0}
+video{position:absolute;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.ring{position:absolute;inset:7%;z-index:2;pointer-events:none;--c:#f4e4b8;background:
+linear-gradient(var(--c),var(--c)) 0 0/46px 5px,linear-gradient(var(--c),var(--c)) 0 0/5px 46px,
+linear-gradient(var(--c),var(--c)) 100% 0/46px 5px,linear-gradient(var(--c),var(--c)) 100% 0/5px 46px,
+linear-gradient(var(--c),var(--c)) 0 100%/46px 5px,linear-gradient(var(--c),var(--c)) 0 100%/5px 46px,
+linear-gradient(var(--c),var(--c)) 100% 100%/46px 5px,linear-gradient(var(--c),var(--c)) 100% 100%/5px 46px;background-repeat:no-repeat;transition:inset .2s}
+.ring.matched{--c:#39e58c;inset:5%}
+.punch-overlay{position:absolute;inset:0;z-index:4;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:20px;text-align:center;background:var(--card)}
+.punch-overlay.show{display:flex}
+.overlay-avatar{width:min(150px,40%);aspect-ratio:1;border-radius:50%;object-fit:cover;border:5px solid var(--in)}
+.overlay-name{font:800 30px 'Sora',sans-serif}
+.overlay-sub{color:var(--in);border:3px solid var(--in);border-radius:6px;padding:8px 16px;font-weight:700;transform:rotate(-3deg)}
+.side{display:flex;flex-direction:column;gap:14px;min-height:0}
+.clockbox{background:var(--card);border-radius:14px;padding:16px 18px}
+.clock{font-size:clamp(40px,5vw,62px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+#today{margin-top:6px;font-weight:600;color:var(--mute)}
+.working-box{flex:1;overflow:auto;background:#0c2a31;border-radius:14px;padding:14px}
+.working-title{color:#fff;font-weight:700;margin-bottom:10px}
+.working-box>#workingList>.meta{color:#b9cdd1}
+.work-item{display:flex;align-items:center;gap:12px;background:var(--card);padding:10px 12px;margin-bottom:8px;border-radius:4px;border-left:8px solid var(--in)}
+.work-item>div{min-width:0;overflow-wrap:anywhere}
+.avatar{width:44px;height:44px;border-radius:50%;object-fit:cover;background:#fff;flex:none}
+.meta{font-size:13px;color:var(--mute)}
+.badge{margin-left:auto;color:var(--in);font-size:12px;font-weight:700}
+.pair-card{max-width:420px;margin:8vh auto;background:var(--card);border-radius:14px;padding:26px;text-align:center}
+.pair-card input,.pair-card button{width:100%;margin-top:10px}
+@media(max-width:820px){#punchApp{display:flex;flex-direction:column;height:auto;min-height:0}
+.cam-wrap{height:56vh;height:56dvh;min-height:320px;border-width:6px}
+.clockbox{display:flex;justify-content:space-between;align-items:center;gap:10px}#today{margin:0;text-align:right}
+.brand{font-size:19px}.top .btn,.top button{padding:9px 10px;font-size:12px}}
+@media(max-height:520px) and (orientation:landscape){#punchApp{display:grid;height:auto;min-height:0}.cam-wrap{height:78vh}.side{max-height:78vh}}
+/* AI theme */
+:root{--ink:#eef0ff;--machine:#7c5cff;--card:rgba(255,255,255,.07);--paper:#07070f;--line:rgba(255,255,255,.16);--in:#2ee6c5;--out:#ff4d7d;--mute:#9aa0c3;color-scheme:dark}
+body{color:var(--ink);background:radial-gradient(60vw 60vw at 0 0,#2a1670 0,transparent 70%),radial-gradient(50vw 50vw at 100% 100%,#06485a 0,transparent 70%),#07070f;background-attachment:fixed}
+button,.btn{border-radius:999px;background:linear-gradient(110deg,#7c5cff,#2bb8e6);box-shadow:0 0 18px rgba(124,92,255,.4)}
+button:active{box-shadow:none}button.secondary{background:#2a2c45}button.danger{background:#c92a5a}
+input,select{background:#12121f;color:var(--ink);border-radius:12px}
+.brand{background:linear-gradient(90deg,#fff,#a896ff,#2ee6c5);-webkit-background-clip:text;background-clip:text;color:transparent}
+.top button,.top .btn{background:var(--card);color:#fff;border:1px solid var(--line);box-shadow:none}
+.cam-wrap{border:1px solid rgba(124,92,255,.6);border-radius:28px;box-shadow:0 0 45px rgba(124,92,255,.35)}
+.ring{--c:#a896ff;filter:drop-shadow(0 0 8px var(--c))}.ring.matched{--c:#2ee6c5}
+.ring::after{content:"";position:absolute;left:3%;right:3%;top:0;height:2px;background:linear-gradient(90deg,transparent,var(--c),transparent);animation:scan 2.6s ease-in-out infinite alternate}
+@keyframes scan{to{top:100%}}
+@media(prefers-reduced-motion:reduce){.ring::after{display:none}}
+.clockbox,.working-box,.work-item,.pair-card,#lockBox{background:var(--card);border:1px solid var(--line);border-radius:20px;backdrop-filter:blur(18px)}
+.clock{background:linear-gradient(90deg,#fff,#8fdcff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.work-item{border-radius:16px}.avatar{box-shadow:0 0 0 2px var(--in)}
+.punch-overlay{background:rgba(7,7,15,.88);backdrop-filter:blur(14px)}
+.overlay-avatar{box-shadow:0 0 40px var(--in)}
+.overlay-sub{transform:none;border-width:1px;border-radius:999px;background:rgba(46,230,197,.12)}
+header{background:rgba(255,255,255,.04);border-bottom:1px solid var(--line)}
+aside{background:rgba(10,10,22,.92)}
+aside button{box-shadow:none;background:none;border-radius:12px}
+aside{padding-right:12px}
+aside button.active{background:linear-gradient(110deg,rgba(124,92,255,.55),rgba(43,184,230,.35));color:#fff}
+table{background:transparent}th{background:rgba(124,92,255,.2)}
+video{border:1px solid rgba(124,92,255,.6)}
+.code-pill{border:1px solid var(--in);color:var(--in)}
+@media(max-width:960px){tr{background:var(--card);border:1px solid var(--line);border-radius:18px;box-shadow:none}}
+.credit{text-align:center;font-size:13px;color:var(--mute);padding:10px;margin:0}
+@media(min-width:821px){#punchApp{height:calc(100vh - 92px)}}
+@media(max-width:700px){#appShell{padding-bottom:0}#appShell~.credit{padding-bottom:calc(90px + env(safe-area-inset-bottom))}}
   </style>
 </head>
 <body>
@@ -81,31 +97,34 @@
     <p style="margin-top:14px"><a href="/admin" style="color:#2563eb;font-size:13px">Open Admin Panel</a></p>
   </div>
 
-  <div id="punchApp" style="display:flex;flex-direction:column;align-items:center;width:100%">
-    <div class="phone">
-      <div class="topbar">
-        <strong>Face Punch</strong>
-        <div style="display:flex;gap:6px">
-          <button onclick="toggleCam()">Camera On/Off</button>
-          <a href="/admin">Admin View</a>
-        </div>
-      </div>
-      <div class="cam-wrap">
-        <video id="cam" autoplay muted playsinline></video>
-        <div id="faceRing" class="ring"></div>
-
-        <div id="punchOverlay" class="punch-overlay">
+  <div id="punchApp">
+    <div class="top">
+      <span class="brand">HR Attendance</span>
+      <div><button onclick="toggleCam()">Camera On/Off</button><a class="btn" href="/admin">Admin View</a></div>
+    </div>
+    <div class="cam-wrap">
+      <video id="cam" autoplay muted playsinline></video>
+      <div id="faceRing" class="ring"></div>
+      <div id="punchOverlay" class="punch-overlay">
           <img id="overlayAvatar" class="overlay-avatar" src="" alt="">
           <div id="overlayName" class="overlay-name"></div>
           <div id="overlaySub" class="overlay-sub"></div>
         </div>
+    </div>
+    <div class="side">
+      <div class="clockbox"><div class="clock" id="clock">--:--</div><div id="today"></div></div>
+      <div class="working-box">
+        <div class="working-title">Working Staff (IN)</div>
+        <div id="workingList"></div>
       </div>
     </div>
-
-    <div class="working-box">
-      <div class="working-title">Working Staff (IN)</div>
-      <div id="workingList"></div>
-    </div>
   </div>
+  <script>
+    function tick(){const d=new Date(),z={timeZone:"Asia/Kolkata"};
+      document.getElementById("clock").textContent=d.toLocaleTimeString("en-IN",{...z,hour:"2-digit",minute:"2-digit",hour12:false});
+      document.getElementById("today").textContent=d.toLocaleDateString("en-IN",{...z,weekday:"long",day:"numeric",month:"long"});}
+    tick();setInterval(tick,1000);
+  </script>
+  <footer class="credit">Developed by Vijay</footer>
 </body>
 </html>

@@ -1,37 +1,89 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>HR Attendance — Admin</title>
   <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
   <script defer src="/app.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;800&family=Manrope:wght@400;600;700&display=swap" rel="stylesheet">
   <style>
-    * { box-sizing: border-box; font-family: Arial, sans-serif; }
-    body { margin: 0; background: #f1f5f9; color: #0f172a; }
-    header { background: #0f172a; color: #fff; padding: 12px 18px; display: flex; justify-content: space-between; align-items: center; }
-    #lockBox { max-width: 360px; margin: 80px auto; background: #fff; padding: 24px; border-radius: 12px; display: flex; gap: 8px; }
-    #appShell { display: none; min-height: calc(100vh - 54px); }
-    aside { width: 210px; background: #1e293b; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
-    aside button { background: transparent; color: #cbd5e1; border: 0; padding: 10px 12px; text-align: left; border-radius: 8px; cursor: pointer; }
-    aside button.active { background: #2563eb; color: #fff; }
-    main { flex: 1; padding: 20px; }
-    .card { background: #fff; padding: 16px; border-radius: 12px; }
-    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
-    button { background: #2563eb; color: #fff; border: 0; padding: 8px 12px; border-radius: 8px; cursor: pointer; }
-    button.secondary { background: #475569; }
-    button.danger { background: #dc2626; }
-    input, select { padding: 8px; border: 1px solid #cbd5e1; border-radius: 8px; }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-    th, td { border-bottom: 1px solid #e2e8f0; padding: 8px; text-align: left; font-size: 13px; }
-    .thumb { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; }
-    video { width: 320px; max-width: 100%; border-radius: 12px; background: #000; transform: scaleX(-1); }
-    .code-pill { background: #e0e7ff; color: #1e3a8a; padding: 4px 10px; border-radius: 8px; font-family: monospace; font-weight: 700; }
+:root{--ink:#10262b;--machine:#143c45;--card:#f4e4b8;--paper:#fbfaf5;--line:#d9d5c6;--in:#1f8a5b;--out:#d2432f;--mute:#5d6f72}
+*{box-sizing:border-box;font-family:Manrope,system-ui,sans-serif}
+h3,.brand,.clock{font-family:'Sora',system-ui,sans-serif}
+button,.btn{border:0;border-radius:6px;padding:10px 16px;font-weight:700;cursor:pointer;background:var(--machine);color:#fff;text-decoration:none;box-shadow:0 3px 0 rgba(0,0,0,.3);font-size:13px}
+button:active{transform:translateY(2px);box-shadow:0 1px 0 rgba(0,0,0,.3)}
+:focus-visible{outline:3px solid #e8a317;outline-offset:2px}
+input,select{padding:11px 12px;border:2px solid var(--line);border-radius:6px;background:#fff;font-size:16px;min-width:0}
+body{margin:0;background:var(--paper);color:var(--ink)}
+header{background:var(--machine);color:#fff;padding:12px 18px;min-height:62px;display:flex;justify-content:space-between;align-items:center}
+.brand{font-size:21px;font-weight:800}
+#lockBox{max-width:380px;margin:12vh auto;width:calc(100% - 28px);background:var(--card);padding:24px;border-radius:14px;display:flex;gap:10px}
+#appShell{display:none;min-height:calc(100vh - 62px)}
+aside{width:220px;flex:none;background:#0c2a31;padding:16px 0 16px 12px;display:flex;flex-direction:column;gap:6px}
+aside button{background:none;box-shadow:none;color:#b9cdd1;text-align:left;border-radius:8px 0 0 8px;padding:14px}
+aside button.active{background:var(--paper);color:var(--ink)}
+main{flex:1;min-width:0;padding:clamp(12px,2.5vw,30px)}
+h3{font-size:24px;margin:0 0 14px}
+.toolbar{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+.toolbar input,.toolbar select{flex:1 1 170px;max-width:280px}
+button.secondary{background:var(--mute)}button.danger{background:var(--out)}
+video{width:100%;max-width:560px;aspect-ratio:4/3;object-fit:cover;background:#06171b;border-radius:14px;border:8px solid var(--machine);transform:scaleX(-1)}
+table{width:100%;border-collapse:collapse;background:#fff}
+th,td{padding:10px;text-align:left;font-size:14px;border-bottom:1px solid var(--line)}
+th{background:var(--card)}
+.thumb{width:46px;height:46px;border-radius:50%;object-fit:cover}
+.code-pill{display:inline-block;background:var(--card);border:2px dashed var(--machine);padding:4px 10px;border-radius:6px;font-weight:700;letter-spacing:1px}
+hr{margin:26px 0;border:0;border-top:2px dashed var(--line)}
+@media(max-width:960px){
+table,tbody{display:block;background:none}thead{display:none}
+tbody{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+tr{display:block;background:#fff;border-radius:10px;border-top:8px solid var(--card);padding:6px 12px 10px;box-shadow:0 2px 6px rgba(16,38,43,.12)}
+td{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 0;overflow-wrap:anywhere}
+td::before{font-weight:700;color:var(--mute);font-size:12px}
+#staffBody td:nth-child(1)::before{content:"Photo"}#staffBody td:nth-child(2)::before{content:"Name"}#staffBody td:nth-child(3)::before{content:"Designation"}#staffBody td:nth-child(4)::before{content:"Mobile"}#staffBody td:nth-child(5)::before{content:"Status"}#staffBody td:nth-child(6)::before{content:"Action"}
+#logsBody td:nth-child(1)::before{content:"IN Photo"}#logsBody td:nth-child(2)::before{content:"OUT Photo"}#logsBody td:nth-child(3)::before{content:"Name"}#logsBody td:nth-child(4)::before{content:"IN Time"}#logsBody td:nth-child(5)::before{content:"OUT Time"}#logsBody td:nth-child(6)::before{content:"Status"}}
+@media(max-width:700px){
+#appShell{padding-bottom:76px}
+aside{position:fixed;bottom:0;left:0;right:0;width:auto;z-index:20;flex-direction:row;padding:8px 6px calc(8px + env(safe-area-inset-bottom))}
+aside button{flex:1;text-align:center;border-radius:8px;padding:12px 4px;font-size:12px}
+.toolbar input,.toolbar select{flex-basis:100%;max-width:none}.toolbar button{flex:1}}
+/* AI theme */
+:root{--ink:#eef0ff;--machine:#7c5cff;--card:rgba(255,255,255,.07);--paper:#07070f;--line:rgba(255,255,255,.16);--in:#2ee6c5;--out:#ff4d7d;--mute:#9aa0c3;color-scheme:dark}
+body{color:var(--ink);background:radial-gradient(60vw 60vw at 0 0,#2a1670 0,transparent 70%),radial-gradient(50vw 50vw at 100% 100%,#06485a 0,transparent 70%),#07070f;background-attachment:fixed}
+button,.btn{border-radius:999px;background:linear-gradient(110deg,#7c5cff,#2bb8e6);box-shadow:0 0 18px rgba(124,92,255,.4)}
+button:active{box-shadow:none}button.secondary{background:#2a2c45}button.danger{background:#c92a5a}
+input,select{background:#12121f;color:var(--ink);border-radius:12px}
+.brand{background:linear-gradient(90deg,#fff,#a896ff,#2ee6c5);-webkit-background-clip:text;background-clip:text;color:transparent}
+.top button,.top .btn{background:var(--card);color:#fff;border:1px solid var(--line);box-shadow:none}
+.cam-wrap{border:1px solid rgba(124,92,255,.6);border-radius:28px;box-shadow:0 0 45px rgba(124,92,255,.35)}
+.ring{--c:#a896ff;filter:drop-shadow(0 0 8px var(--c))}.ring.matched{--c:#2ee6c5}
+.ring::after{content:"";position:absolute;left:3%;right:3%;top:0;height:2px;background:linear-gradient(90deg,transparent,var(--c),transparent);animation:scan 2.6s ease-in-out infinite alternate}
+@keyframes scan{to{top:100%}}
+@media(prefers-reduced-motion:reduce){.ring::after{display:none}}
+.clockbox,.working-box,.work-item,.pair-card,#lockBox{background:var(--card);border:1px solid var(--line);border-radius:20px;backdrop-filter:blur(18px)}
+.clock{background:linear-gradient(90deg,#fff,#8fdcff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.work-item{border-radius:16px}.avatar{box-shadow:0 0 0 2px var(--in)}
+.punch-overlay{background:rgba(7,7,15,.88);backdrop-filter:blur(14px)}
+.overlay-avatar{box-shadow:0 0 40px var(--in)}
+.overlay-sub{transform:none;border-width:1px;border-radius:999px;background:rgba(46,230,197,.12)}
+header{background:rgba(255,255,255,.04);border-bottom:1px solid var(--line)}
+aside{background:rgba(10,10,22,.92)}
+aside button{box-shadow:none;background:none;border-radius:12px}
+aside{padding-right:12px}
+aside button.active{background:linear-gradient(110deg,rgba(124,92,255,.55),rgba(43,184,230,.35));color:#fff}
+table{background:transparent}th{background:rgba(124,92,255,.2)}
+video{border:1px solid rgba(124,92,255,.6)}
+.code-pill{border:1px solid var(--in);color:var(--in)}
+@media(max-width:960px){tr{background:var(--card);border:1px solid var(--line);border-radius:18px;box-shadow:none}}
+.credit{text-align:center;font-size:13px;color:var(--mute);padding:10px;margin:0}
+@media(min-width:821px){#punchApp{height:calc(100vh - 92px)}}
+@media(max-width:700px){#appShell{padding-bottom:0}#appShell~.credit{padding-bottom:calc(90px + env(safe-area-inset-bottom))}}
   </style>
 </head>
 <body>
   <header>
-    <strong>HR Attendance</strong>
+    <span class="brand">HR Attendance</span>
     <button id="logoutBtn" class="danger" style="display:none" onclick="logout()">Logout</button>
   </header>
 
@@ -120,5 +172,6 @@
       </div>
     </main>
   </div>
+  <footer class="credit">Developed by Vijay</footer>
 </body>
 </html>
