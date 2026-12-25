@@ -1,197 +1,292 @@
 ﻿const express = require("express");
+const fs = require("fs");
 const path = require("path");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const ADMIN_PIN = process.env.ADMIN_PIN || "1234";
-const GAS_URL = process.env.GAS_URL;
-const GAS_SECRET = process.env.GAS_SECRET;
-const TZ = "Asia/Kolkata";
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, "data", "attendance_db.json");
 
-app.use(express.json({ limit: "8mb" }));
+app.use(express.json({ limit: "15mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
-function checkAdmin(req, res, next) {
-  if (req.headers["x-admin-pin"] !== ADMIN_PIN) {
-    return res.status(401).json({ error: "Invalid PIN" });
+function ensureDb() {
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  if (!fs.existsSync(DB_PATH)) {
+    const initial = { staff: [], logs: [] };
+    fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2), "utf8");
+  }
+}
+
+function readDb() {
+  ensureDb();
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DB_PATH, "utf8") || "{}");
+    return {
+      staff: Array.isArray(parsed.staff) ? parsed.staff : [],
+      logs: Array.isArray(parsed.logs) ? parsed.logs : []
+    };
+  } catch (_) {
+    return { staff: [], logs: [] };
+  }
+}
+
+function writeDb(db) {
+  ensureDb();
+  const tmp = `${DB_PATH}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), "utf8");
+  fs.renameSync(tmp, DB_PATH);
+}
+
+function requireAdmin(req, res, next) {
+  const pin = String(req.headers["x-admin-pin"] || "");
+  if (pin !== String(ADMIN_PIN)) {
+    return res.status(401).json({ error: "Unauthorized" });
   }
   next();
 }
 
-async function callGas(action, payload = {}) {
-  if (!GAS_URL || !GAS_SECRET) throw new Error("GAS_URL or GAS_SECRET missing");
-  const res = await fetch(GAS_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ secret: GAS_SECRET, action, ...payload })
-  });
-  const text = await res.text();
-  let json;
-  try { json = JSON.parse(text); } catch { throw new Error("Invalid GAS response"); }
-  if (json.error) throw new Error(json.error);
-  return json;
-}
-
-function istDateKey(iso) {
+function istParts(date = new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit"
-  }).formatToParts(new Date(iso));
-  const y = parts.find(p => p.type === "year").value;
-  const m = parts.find(p => p.type === "month").value;
-  const d = parts.find(p => p.type === "day").value;
-  return `${y}-${m}-${d}`;
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  }).formatToParts(date);
+  const get = t => parts.find(p => p.type === t)?.value || "00";
+  const dateStr = `${get("year")}-${get("month")}-${get("day")}`;
+  const timeStr = `${get("hour")}:${get("minute")}`;
+  return {
+    month: `${get("year")}-${get("month")}`,
+    day: Number(get("day")),
+    dateStr,
+    timeStr
+  };
 }
 
-function istTimeHM(iso) {
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: true
-  }).format(new Date(iso));
-}
+function buildLogsPayload(db, month) {
+  const targetMonth = month || istParts().month;
+  const [y, m] = targetMonth.split("-").map(Number);
+  const daysInMonth = y && m ? new Date(y, m, 0).getDate() : 31;
+  const days = Array.from({ length: daysInMonth }, (_, i) => String(i + 1).padStart(2, "0"));
 
-app.get("/api/staff-descriptors", async (req, res) => {
-  try {
-    res.json(await callGas("get_descriptors"));
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
+  const monthLogs = db.logs.filter(l => String(l.date || "").startsWith(targetMonth));
+  const grouped = new Map();
 
-app.get("/api/working-staff", async (req, res) => {
-  try {
-    const list = await callGas("working_staff");
-    res.json(list.map(w => ({ ...w, in_time: istTimeHM(w.in_time_iso) })));
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.post("/api/punch", async (req, res) => {
-  try {
-    const { staffId, name, photo } = req.body;
-    if (!staffId || !name) return res.status(400).json({ error: "Missing staff" });
-    res.json(await callGas("punch", { staffId, name, photo: photo || "" }));
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.post("/api/admin/verify", checkAdmin, (req, res) => res.json({ ok: true }));
-
-app.get("/api/staff", checkAdmin, async (req, res) => {
-  try {
-    res.json(await callGas("list_staff"));
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.post("/api/staff", checkAdmin, async (req, res) => {
-  try {
-    const { name, mobile, photo, descriptor } = req.body;
-    if (!name || !Array.isArray(descriptor)) return res.status(400).json({ error: "Bad data" });
-    res.json(await callGas("add_staff", { name, mobile, photo, descriptor }));
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.put("/api/staff/:id", checkAdmin, async (req, res) => {
-  try {
-    res.json(await callGas("update_staff", { id: Number(req.params.id), ...req.body }));
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.delete("/api/staff/:id", checkAdmin, async (req, res) => {
-  try {
-    res.json(await callGas("delete_staff", { id: Number(req.params.id) }));
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.post("/api/manual-punch", checkAdmin, async (req, res) => {
-  try {
-    res.json(await callGas("manual_punch", req.body));
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-app.get("/api/logs", checkAdmin, async (req, res) => {
-  try {
-    const month = req.query.month || istDateKey(new Date().toISOString()).slice(0, 7);
-    const { staff, logs } = await callGas("raw_data");
-
-    const staffList = staff.slice().sort((a, b) => a.name.localeCompare(b.name));
-    const rawLogs = logs.slice().sort((a, b) => a.time.localeCompare(b.time) || a.id - b.id);
-
-    const byStaffDate = new Map();
-    for (const l of rawLogs) {
-      const dKey = istDateKey(l.time);
-      if (!dKey.startsWith(month)) continue;
-      const key = `${l.staff_id}__${dKey}`;
-      if (!byStaffDate.has(key)) {
-        byStaffDate.set(key, {
-          staff_id: l.staff_id, name: l.name, date: dKey,
-          in_time: null, out_time: null, in_iso: null, out_iso: null,
-          in_photo: "", out_photo: "", manual: 0
-        });
+  for (const l of monthLogs) {
+    const key = `${l.staffId}__${l.date}`;
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        staffId: l.staffId,
+        name: l.name,
+        date: l.date,
+        in_time: "",
+        out_time: "",
+        in_photo: "",
+        out_photo: "",
+        status: "Present"
+      });
+    }
+    const row = grouped.get(key);
+    if (l.type === "OUT") {
+      if (!row.out_time || l.time > row.out_time) {
+        row.out_time = l.time;
+        row.out_photo = l.photo || row.out_photo;
       }
-      const row = byStaffDate.get(key);
-      if (l.type === "IN" && !row.in_iso) {
-        row.in_iso = l.time; row.in_time = istTimeHM(l.time); row.in_photo = l.photo || "";
-      } else if (l.type === "OUT") {
-        row.out_iso = l.time; row.out_time = istTimeHM(l.time); row.out_photo = l.photo || "";
+    } else if (!row.in_time || l.time < row.in_time) {
+      row.in_time = l.time;
+      row.in_photo = l.photo || row.in_photo;
+    }
+  }
+
+  const rows = Array.from(grouped.values()).sort((a, b) =>
+    `${b.date} ${b.in_time}`.localeCompare(`${a.date} ${a.in_time}`)
+  );
+
+  const matrix = db.staff.map(s => {
+    const cells = {};
+    let present = 0;
+    let halfDay = 0;
+    let absent = 0;
+
+    for (const d of days) {
+      const fullDate = `${targetMonth}-${d}`;
+      const r = grouped.get(`${s.id}__${fullDate}`);
+      if (!r || !r.in_time) {
+        cells[d] = { in_time: "-", out_time: "-" };
+        absent += 1;
+      } else {
+        cells[d] = { in_time: r.in_time, out_time: r.out_time || "-" };
+        present += 1;
       }
-      if (l.manual) row.manual = 1;
     }
 
-    const rows = Array.from(byStaffDate.values()).map(r => {
-      let hours = 0, status = "Absent";
-      if (r.in_iso && r.out_iso) {
-        hours = Math.max(0, (new Date(r.out_iso) - new Date(r.in_iso)) / 3600000);
-        if (hours >= 8) status = "Present";
-        else if (hours >= 4) status = "Half Day";
-      } else if (r.in_iso) {
-        status = "Half Day";
-      }
-      return { ...r, hours: Number(hours.toFixed(2)), status };
-    });
+    return {
+      staffId: s.id,
+      name: s.name,
+      cells,
+      present,
+      halfDay,
+      absent,
+      totalDays: present + halfDay * 0.5
+    };
+  });
 
-    const [y, m] = month.split("-").map(Number);
-    const daysInMonth = new Date(y, m, 0).getDate();
-    const days = Array.from({ length: daysInMonth }, (_, i) => String(i + 1).padStart(2, "0"));
+  return { month: targetMonth, days, rows, matrix };
+}
 
-    const matrix = staffList.map(s => {
-      let present = 0, halfDay = 0, absent = 0;
-      const cells = {};
-      for (const d of days) {
-        const rec = byStaffDate.get(`${s.id}__${month}-${d}`);
-        if (!rec || !rec.in_iso) {
-          cells[d] = { in_time: "-", out_time: "-", status: "A" };
-          absent++;
-        } else {
-          const hrs = rec.out_iso ? (new Date(rec.out_iso) - new Date(rec.in_iso)) / 3600000 : 0;
-          let st = "A";
-          if (rec.out_iso && hrs >= 8) { st = "P"; present++; }
-          else if (hrs >= 4 || !rec.out_iso) { st = "HD"; halfDay++; }
-          else { absent++; }
-          cells[d] = { in_time: rec.in_time || "-", out_time: rec.out_time || "-", status: st };
-        }
-      }
-      return {
-        id: s.id, name: s.name, mobile: s.mobile || "",
-        cells, present, halfDay, absent, totalDays: daysInMonth
-      };
-    });
-
-    res.json({ month, days, rows: rows.reverse(), matrix });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
+app.post("/api/admin/verify", requireAdmin, (req, res) => {
+  res.json({ ok: true });
 });
 
-app.get("/admin", (req, res) => res.sendFile(path.join(__dirname, "public/admin.html")));
-app.listen(PORT, () => console.log(`Running on ${PORT}`));
+app.get("/api/staff", requireAdmin, (req, res) => {
+  const db = readDb();
+  res.json(db.staff);
+});
+
+app.post("/api/staff", requireAdmin, (req, res) => {
+  const db = readDb();
+  const { name, mobile, photo, descriptor } = req.body || {};
+  if (!name || !Array.isArray(descriptor)) {
+    return res.status(400).json({ error: "Name and descriptor required" });
+  }
+  const now = new Date().toISOString();
+  const record = {
+    id: `STF-${Date.now()}`,
+    name: String(name).trim(),
+    mobile: String(mobile || "").trim(),
+    photo: photo || "",
+    descriptor,
+    active: 1,
+    createdAt: now,
+    updatedAt: now
+  };
+  db.staff.push(record);
+  writeDb(db);
+  res.json({ ok: true, staff: record });
+});
+
+app.put("/api/staff/:id", requireAdmin, (req, res) => {
+  const db = readDb();
+  const idx = db.staff.findIndex(s => String(s.id) === String(req.params.id));
+  if (idx === -1) return res.status(404).json({ error: "Not found" });
+
+  const prev = db.staff[idx];
+  db.staff[idx] = {
+    ...prev,
+    name: req.body?.name !== undefined ? String(req.body.name).trim() : prev.name,
+    mobile: req.body?.mobile !== undefined ? String(req.body.mobile).trim() : prev.mobile,
+    active: req.body?.active !== undefined ? (req.body.active ? 1 : 0) : prev.active,
+    updatedAt: new Date().toISOString()
+  };
+  writeDb(db);
+  res.json({ ok: true, staff: db.staff[idx] });
+});
+
+app.delete("/api/staff/:id", requireAdmin, (req, res) => {
+  const db = readDb();
+  db.staff = db.staff.filter(s => String(s.id) !== String(req.params.id));
+  writeDb(db);
+  res.json({ ok: true });
+});
+
+app.get("/api/staff-descriptors", (req, res) => {
+  const db = readDb();
+  const list = db.staff
+    .filter(s => s.active !== 0 && Array.isArray(s.descriptor))
+    .map(s => ({ id: s.id, name: s.name, descriptor: s.descriptor }));
+  res.json(list);
+});
+
+app.get("/api/working-staff", (req, res) => {
+  const db = readDb();
+  const today = istParts().dateStr;
+  const byStaff = new Map();
+
+  for (const l of db.logs) {
+    if (l.date !== today) continue;
+    const prev = byStaff.get(l.staffId);
+    if (!prev || l.ts > prev.ts) byStaff.set(l.staffId, l);
+  }
+
+  const working = [];
+  for (const [staffId, lastLog] of byStaff.entries()) {
+    if (lastLog.type === "IN") {
+      const s = db.staff.find(x => String(x.id) === String(staffId));
+      working.push({
+        staffId,
+        name: s?.name || lastLog.name,
+        photo: s?.photo || lastLog.photo || "",
+        in_time: lastLog.time
+      });
+    }
+  }
+  res.json(working);
+});
+
+app.post("/api/punch", (req, res) => {
+  const db = readDb();
+  const { staffId, name, photo } = req.body || {};
+  if (!staffId) return res.status(400).json({ error: "staffId required" });
+
+  const now = new Date();
+  const ist = istParts(now);
+  const lastForToday = db.logs.find(l => String(l.staffId) === String(staffId) && l.date === ist.dateStr);
+  const type = lastForToday && lastForToday.type === "IN" ? "OUT" : "IN";
+
+  const entry = {
+    id: `LOG-${Date.now()}`,
+    staffId: String(staffId),
+    name: String(name || ""),
+    type,
+    source: "face",
+    photo: photo || "",
+    time: ist.timeStr,
+    date: ist.dateStr,
+    ts: now.toISOString()
+  };
+  db.logs.unshift(entry);
+  writeDb(db);
+  res.json({ ok: true, type, status: "Recorded", log: entry });
+});
+
+app.post("/api/manual-punch", requireAdmin, (req, res) => {
+  const db = readDb();
+  const { staffId, type, datetimeLocal } = req.body || {};
+  const staff = db.staff.find(s => String(s.id) === String(staffId));
+  if (!staff) return res.status(404).json({ error: "Staff not found" });
+
+  const [dateStr, rawTime] = String(datetimeLocal || "").split("T");
+  const timeStr = (rawTime || "09:00").slice(0, 5);
+  const entry = {
+    id: `LOG-${Date.now()}`,
+    staffId: staff.id,
+    name: staff.name,
+    type: type === "OUT" ? "OUT" : "IN",
+    source: "manual",
+    photo: "",
+    time: timeStr,
+    date: dateStr || istParts().dateStr,
+    ts: new Date().toISOString()
+  };
+  db.logs.unshift(entry);
+  writeDb(db);
+  res.json({ ok: true, log: entry });
+});
+
+app.get("/api/logs", requireAdmin, (req, res) => {
+  const db = readDb();
+  res.json(buildLogsPayload(db, String(req.query.month || "")));
+});
+
+app.get("/admin", (req, res) => {
+  res.sendFile(path.join(__dirname, "public", "admin.html"));
+});
+
+app.listen(PORT, () => {
+  ensureDb();
+  console.log(`Server running on port ${PORT}, DB: ${DB_PATH}`);
+});
