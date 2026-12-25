@@ -285,21 +285,31 @@ async function loadLogs() {
 }
 
 function buildReportHtml(data) {
-  const days = Array.isArray(data?.days) ? data.days : [];
+  const rawDays = Array.isArray(data?.days) ? data.days : [];
+  const days = rawDays.map(d =>
+    typeof d === "string" ? { day: d, weekday: "" } : d
+  );
   const matrix = Array.isArray(data?.matrix) ? data.matrix : [];
-  const dayHeaders = days.map(d => `<th>${d}</th>`).join("");
+
+  const dayHeaders = days
+    .map(d => `<th><div>${d.day}</div><div style="font-size:9px;font-weight:400">${d.weekday || ""}</div></th>`)
+    .join("");
+
   const bodyRows = matrix.map(m => {
     const dayCells = days.map(d => {
-      const c = m.cells[d] || { in_time: "-", out_time: "-", status: "Absent" };
+      const c = (m.cells && m.cells[d.day]) || { in_time: "-", out_time: "-", status: "Absent" };
       const remark =
         c.status === "Week Off" ? "WO" :
         c.status === "Half Day" ? "HD" :
         c.status === "Present" ? "P" : "A";
       return `<td style="text-align:center;line-height:1.25"><div>${remark}</div><div style="font-size:9px">${c.in_time}/${c.out_time}</div></td>`;
     }).join("");
-    return `<tr><td>${m.name}</td>${dayCells}<td>${m.present ?? 0}</td><td>${m.halfDay ?? 0}</td><td>${m.absent ?? 0}</td><td>${m.weekOff ?? 0}</td><td>${m.totalDays ?? 0}</td></tr>`;
+
+    const payable = m.totalDays ?? ((m.present ?? 0) + (m.halfDay ?? 0) * 0.5 + (m.weekOff ?? 0) - (m.absent ?? 0));
+    return `<tr><td>${m.name}</td>${dayCells}<td>${m.present ?? 0}</td><td>${m.halfDay ?? 0}</td><td>${m.absent ?? 0}</td><td>${m.weekOff ?? 0}</td><td>${payable}</td></tr>`;
   }).join("");
-  return `<html><head><meta charset="utf-8"><style>table{border-collapse:collapse;font-family:Arial,sans-serif;font-size:11px}th,td{border:1px solid #333;padding:4px;white-space:nowrap}th{background:#eef2ff}</style></head><body><h3>HR Attendance — ${data?.month || ""}</h3><table><thead><tr><th>Name</th>${dayHeaders}<th>Present</th><th>Half Day</th><th>Absent</th><th>Week Off</th><th>Total Day</th></tr></thead><tbody>${bodyRows}</tbody></table></body></html>`;
+
+  return `<html><head><meta charset="utf-8"><style>table{border-collapse:collapse;font-family:Arial,sans-serif;font-size:11px}th,td{border:1px solid #333;padding:4px;white-space:nowrap}th{background:#eef2ff}</style></head><body><h3>HR Attendance — ${data?.month || ""}</h3><table><thead><tr><th>Name</th>${dayHeaders}<th>Present</th><th>Half Day</th><th>Absent</th><th>Week Off</th><th>Total Payable Day</th></tr></thead><tbody>${bodyRows}</tbody></table></body></html>`;
 }
 
 window.exportExcel = function () {
@@ -316,6 +326,49 @@ window.exportPdf = function () {
   const w = window.open("", "_blank");
   w.document.write(buildReportHtml(lastReportData));
   w.document.close(); w.focus(); w.print();
+};
+
+// ---------------- BACKUP & RESTORE ----------------
+window.downloadBackup = async function () {
+  const res = await fetch("/api/backup", { headers: { "x-admin-pin": pin } });
+  if (!res.ok) return alert("Backup failed");
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `attendance_backup_${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+};
+
+window.uploadBackup = function () {
+  const inp = document.createElement("input");
+  inp.type = "file";
+  inp.accept = ".json";
+  inp.onchange = async () => {
+    const f = inp.files[0];
+    if (!f) return;
+    try {
+      const text = await f.text();
+      const json = JSON.parse(text);
+      const res = await fetch("/api/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-pin": pin },
+        body: JSON.stringify(json)
+      });
+      const out = await res.json();
+      const msg = document.getElementById("backupMsg");
+      if (!res.ok) {
+        if (msg) { msg.style.color = "#dc2626"; msg.textContent = out.error || "Restore failed"; }
+        return;
+      }
+      if (msg) { msg.style.color = "#16a34a"; msg.textContent = `Restored! Staff: ${out.staffCount}, Logs: ${out.logsCount}`; }
+      await loadStaff();
+      await loadLogs();
+      await loadDeviceLock();
+    } catch (_) {
+      alert("Invalid JSON file");
+    }
+  };
+  inp.click();
 };
 
 // ---------------- DEVICE LOCK & ADMIN PIN ----------------

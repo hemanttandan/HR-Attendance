@@ -112,6 +112,16 @@ function istParts(date = new Date()) {
   };
 }
 
+function getWeekdayShortIst(dateStr) {
+  const [y, m, d] = String(dateStr).split("-").map(Number);
+  if (!y || !m || !d) return "";
+  const utcDate = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    weekday: "short"
+  }).format(utcDate);
+}
+
 function toMinutes(hhmm) {
   if (!hhmm || !hhmm.includes(":")) return null;
   const [h, m] = hhmm.split(":").map(Number);
@@ -133,7 +143,15 @@ function buildLogsPayload(db, month, filterDate = "") {
   const targetMonth = month || istParts().month;
   const [y, m] = targetMonth.split("-").map(Number);
   const daysInMonth = y && m ? new Date(y, m, 0).getDate() : 31;
-  const days = Array.from({ length: daysInMonth }, (_, i) => String(i + 1).padStart(2, "0"));
+  const days = Array.from({ length: daysInMonth }, (_, i) => {
+    const dayNum = String(i + 1).padStart(2, "0");
+    const fullDate = `${targetMonth}-${dayNum}`;
+    return {
+      day: dayNum,
+      date: fullDate,
+      weekday: getWeekdayShortIst(fullDate)
+    };
+  });
 
   const monthLogs = db.logs.filter(l => String(l.date || "").startsWith(targetMonth));
   const grouped = new Map();
@@ -184,25 +202,33 @@ function buildLogsPayload(db, month, filterDate = "") {
     const cells = {};
     let present = 0, halfDay = 0, absent = 0, weekOff = 0;
 
-    for (const d of days) {
-      const fullDate = `${targetMonth}-${d}`;
+    for (const dObj of days) {
+      const d = dObj.day;
+      const fullDate = dObj.date;
       const r = grouped.get(`${s.id}__${fullDate}`);
       if (!r) {
         cells[d] = { in_time: "-", out_time: "-", status: "Absent" };
         absent += 1;
       } else {
-        cells[d] = { in_time: r.in_time || "-", out_time: r.out_time || "-", status: r.status };
-        if (r.status === "Present") present += 1;
-        else if (r.status === "Half Day") halfDay += 1;
-        else if (r.status === "Week Off") weekOff += 1;
+        const st = r.status || "Absent";
+        cells[d] = { in_time: r.in_time || "-", out_time: r.out_time || "-", status: st };
+        if (st === "Present") present += 1;
+        else if (st === "Half Day") halfDay += 1;
+        else if (st === "Week Off") weekOff += 1;
         else absent += 1;
       }
     }
 
+    const totalPayableDays = present + (halfDay * 0.5) + weekOff - absent;
     return {
-      staffId: s.id, name: s.name, cells,
-      present, halfDay, absent, weekOff,
-      totalDays: present + halfDay * 0.5
+      staffId: s.id,
+      name: s.name,
+      cells,
+      present,
+      halfDay,
+      absent,
+      weekOff,
+      totalDays: totalPayableDays
     };
   });
 
@@ -225,6 +251,32 @@ app.post("/api/admin/change-pin", requireAdmin, (req, res) => {
   db.settings.adminPin = cleanNew;
   writeDb(db);
   res.json({ ok: true });
+});
+
+// --- BACKUP & RESTORE ---
+app.get("/api/backup", requireAdmin, (req, res) => {
+  const db = readDb();
+  res.setHeader("Content-Disposition", 'attachment; filename="attendance_backup.json"');
+  res.setHeader("Content-Type", "application/json");
+  res.send(JSON.stringify(db, null, 2));
+});
+
+app.post("/api/restore", requireAdmin, (req, res) => {
+  const incoming = req.body;
+  if (!incoming || !Array.isArray(incoming.staff) || !Array.isArray(incoming.logs)) {
+    return res.status(400).json({ error: "Invalid backup file" });
+  }
+  const current = readDb();
+  const safeDb = {
+    staff: incoming.staff,
+    logs: incoming.logs,
+    manual: Array.isArray(incoming.manual) ? incoming.manual : [],
+    settings: incoming.settings && typeof incoming.settings === "object"
+      ? { ...current.settings, ...incoming.settings }
+      : current.settings
+  };
+  writeDb(safeDb);
+  res.json({ ok: true, staffCount: safeDb.staff.length, logsCount: safeDb.logs.length });
 });
 
 // --- DEVICE LOCK & PAIRING ---
