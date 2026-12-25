@@ -25,27 +25,52 @@
       color: #fff; background: #334155; border: 0; border-radius: 8px;
       padding: 6px 10px; font-size: 12px; text-decoration: none; cursor: pointer;
     }
-    .cam-wrap { position: relative; background: #0f172a; height: 320px; }
+    .cam-wrap { position: relative; background: #0f172a; height: 320px; z-index: 1; overflow: hidden; }
     video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: block; }
     .ring {
       position: absolute; inset: 18px; border-radius: 20px;
-      border: 3px solid rgba(255,255,255,.35); pointer-events: none; transition: .2s;
+      border: 3px solid rgba(255,255,255,.35); pointer-events: none; transition: .2s; z-index: 2;
     }
     .ring.matched { border-color: #22c55e; box-shadow: 0 0 0 6px rgba(34,197,94,.25); }
-    .result-card { padding: 16px; text-align: center; background: #fff; }
-    .avatar-round {
-      width: 74px; height: 74px; border-radius: 50%; object-fit: cover;
-      border: 3px solid #22c55e; margin: -52px auto 8px; display: block; background: #e2e8f0;
+
+    .punch-overlay {
+      position: absolute; inset: 0; z-index: 4;
+      background: rgba(15, 23, 42, 0.9);
+      display: none; flex-direction: column; align-items: center; justify-content: center;
+      padding: 20px; text-align: center; color: #fff;
+      backdrop-filter: blur(4px);
     }
-    .name { font-size: 20px; font-weight: 700; margin: 4px 0; }
+    .punch-overlay.show { display: flex; }
+    .overlay-avatar {
+      width: 128px; height: 128px; border-radius: 50%;
+      object-fit: cover; object-position: center top;
+      border: 4px solid #22c55e; background: #e2e8f0;
+      box-shadow: 0 10px 28px rgba(34, 197, 94, 0.35);
+      margin-bottom: 12px;
+    }
+    .overlay-name { font-size: 22px; font-weight: 700; margin-bottom: 6px; }
+    .overlay-sub {
+      font-size: 14px; color: #dcfce7;
+      background: rgba(22, 163, 74, 0.25); border: 1px solid #22c55e;
+      padding: 5px 12px; border-radius: 999px;
+    }
+
+    .result-card { position: relative; z-index: 2; padding: 14px 16px; text-align: center; background: #fff; }
+    .avatar-round {
+      width: 64px; height: 64px; border-radius: 50%; object-fit: cover; object-position: center top;
+      border: 3px solid #22c55e; margin: 0 auto 8px; display: block; background: #e2e8f0;
+    }
+    .name { font-size: 19px; font-weight: 700; margin: 2px 0; }
     .sub { font-size: 13px; color: #475569; display: flex; justify-content: center; gap: 6px; align-items: center; }
     .tick { color: #16a34a; font-weight: 700; }
+
     .working-box { width: 100%; max-width: 420px; margin-top: 14px; background: #fff; border-radius: 16px; padding: 12px; }
     .working-title { font-size: 13px; font-weight: 700; margin-bottom: 8px; color: #0f172a; }
     .work-item { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid #f1f5f9; }
-    .avatar { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; background: #e2e8f0; }
+    .avatar { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; object-position: center top; background: #e2e8f0; }
     .meta { font-size: 12px; color: #64748b; }
     .badge { margin-left: auto; background: #dcfce7; color: #166534; font-size: 11px; padding: 3px 8px; border-radius: 999px; }
+
     .pair-card {
       width: 100%; max-width: 400px; background: #fff; border-radius: 20px;
       padding: 24px; margin-top: 40px; box-shadow: 0 20px 50px rgba(0,0,0,.35); text-align: center;
@@ -55,7 +80,6 @@
   </style>
 </head>
 <body>
-  <!-- Pairing Screen (shown if device is locked & not yet paired / data cleared) -->
   <div id="pairBox" class="pair-card" style="display:none">
     <h3>Device Pairing Required</h3>
     <p class="meta">Yeh device authorized nahi hai. Admin panel ke <strong>Device Lock</strong> tab se Pairing Code daalo.</p>
@@ -66,7 +90,6 @@
     <p style="margin-top:14px"><a href="/admin" style="color:#2563eb;font-size:13px">Open Admin Panel</a></p>
   </div>
 
-  <!-- Punch Screen -->
   <div id="punchApp" style="display:flex;flex-direction:column;align-items:center;width:100%">
     <div class="phone">
       <div class="topbar">
@@ -79,6 +102,12 @@
       <div class="cam-wrap">
         <video id="cam" autoplay muted playsinline></video>
         <div id="faceRing" class="ring"></div>
+
+        <div id="punchOverlay" class="punch-overlay">
+          <img id="overlayAvatar" class="overlay-avatar" src="" alt="">
+          <div id="overlayName" class="overlay-name"></div>
+          <div id="overlaySub" class="overlay-sub"></div>
+        </div>
       </div>
       <div class="result-card">
         <img id="punchAvatar" class="avatar-round" src="" alt="">

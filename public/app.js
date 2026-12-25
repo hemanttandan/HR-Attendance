@@ -3,6 +3,7 @@ let pin = "";
 let modelsReady = false;
 let camStream = null;
 let lastReportData = null;
+let overlayTimer = null;
 
 function getDeviceId() {
   let id = localStorage.getItem("hr_device_id");
@@ -72,6 +73,24 @@ function istNowInputValues() {
   }).formatToParts(new Date());
   const get = t => parts.find(p => p.type === t).value;
   return { month: `${get("year")}-${get("month")}`, date: `${get("year")}-${get("month")}-${get("day")}` };
+}
+
+function showPunchOverlay(photoSrc, personName, text) {
+  const overlay = document.getElementById("punchOverlay");
+  const img = document.getElementById("overlayAvatar");
+  const nameEl = document.getElementById("overlayName");
+  const subEl = document.getElementById("overlaySub");
+  if (!overlay) return;
+
+  if (img) img.src = photoSrc || "";
+  if (nameEl) nameEl.textContent = personName || "";
+  if (subEl) subEl.textContent = text || "";
+
+  overlay.classList.add("show");
+  clearTimeout(overlayTimer);
+  overlayTimer = setTimeout(() => {
+    overlay.classList.remove("show");
+  }, 3500);
 }
 
 window.zoomPhoto = function (src) {
@@ -272,7 +291,10 @@ function buildReportHtml(data) {
   const bodyRows = matrix.map(m => {
     const dayCells = days.map(d => {
       const c = m.cells[d] || { in_time: "-", out_time: "-", status: "Absent" };
-      const remark = c.status === "Week Off" ? "WO" : c.status === "Absent" ? "A" : c.status === "Half Day" ? "HD" : "P";
+      const remark =
+        c.status === "Week Off" ? "WO" :
+        c.status === "Half Day" ? "HD" :
+        c.status === "Present" ? "P" : "A";
       return `<td style="text-align:center;line-height:1.25"><div>${remark}</div><div style="font-size:9px">${c.in_time}/${c.out_time}</div></td>`;
     }).join("");
     return `<tr><td>${m.name}</td>${dayCells}<td>${m.present ?? 0}</td><td>${m.halfDay ?? 0}</td><td>${m.absent ?? 0}</td><td>${m.weekOff ?? 0}</td><td>${m.totalDays ?? 0}</td></tr>`;
@@ -401,7 +423,6 @@ async function loadWorkingStaff() {
   const avatar = document.getElementById("punchAvatar");
   const nameEl = document.getElementById("punchName");
 
-  // Check device authorization BEFORE starting camera
   const checkRes = await fetch("/api/device-check", { headers: { "x-device-id": getDeviceId() } });
   if (checkRes.status === 403) {
     if (punchApp) punchApp.style.display = "none";
@@ -441,9 +462,16 @@ async function loadWorkingStaff() {
       });
       if (!r.ok) return;
       const out = await r.json();
-      if (avatar) avatar.src = photo || best.s.photo || "";
+      const finalPhoto = photo || best.s.photo || "";
+      const label = `${out.status} (${out.type}) | ${out.time || ""}`;
+
+      if (avatar) avatar.src = finalPhoto;
       if (nameEl) nameEl.textContent = best.s.name;
-      if (status) status.textContent = `${out.status} (${out.type}) | ${out.time || ""}`;
+      if (status) status.textContent = label;
+
+      if (!out.skipped) {
+        showPunchOverlay(finalPhoto, best.s.name, `✓ ${label}`);
+      }
       await loadWorkingStaff();
     } else if (ring) {
       ring.classList.remove("matched");
