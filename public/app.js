@@ -153,6 +153,7 @@ window.toggleCam = async function () {
 
 window.enroll = async function () {
   const name = document.getElementById("name").value.trim();
+  const designation = document.getElementById("designation").value.trim();
   const mobile = document.getElementById("mobile").value.trim();
   if (!camStream) await startCam();
   const descriptor = await getDescriptor();
@@ -162,10 +163,11 @@ window.enroll = async function () {
   const res = await fetch("/api/staff", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-admin-pin": pin },
-    body: JSON.stringify({ name, mobile, photo, descriptor })
+    body: JSON.stringify({ name, designation, mobile, photo, descriptor })
   });
   if (!res.ok) return alert("Error saving staff");
   document.getElementById("name").value = "";
+  document.getElementById("designation").value = "";
   document.getElementById("mobile").value = "";
   document.getElementById("enrollStatus").textContent = `Saved: ${name}`;
   await loadStaff();
@@ -185,10 +187,11 @@ async function loadStaff() {
       <tr>
         <td>${s.photo ? `<img class="thumb" style="cursor:zoom-in" onclick="zoomPhoto('${s.photo}')" src="${s.photo}">` : "-"}</td>
         <td>${s.name}</td>
+        <td>${s.designation || "-"}</td>
         <td>${s.mobile || "-"}</td>
         <td><button class="secondary" onclick="toggleActive('${s.id}', ${s.active ? 0 : 1})">${s.active ? "Active" : "Inactive"}</button></td>
         <td>
-          <button onclick="editStaff('${s.id}', '${encodeURIComponent(s.name)}', '${encodeURIComponent(s.mobile || "")}')">Edit</button>
+          <button onclick="editStaff('${s.id}', '${encodeURIComponent(s.name)}', '${encodeURIComponent(s.designation || "")}', '${encodeURIComponent(s.mobile || "")}')">Edit</button>
           <button class="danger" onclick="deleteStaff('${s.id}')">Delete</button>
         </td>
       </tr>
@@ -207,9 +210,11 @@ window.toggleActive = async function (id, active) {
   await loadStaff();
 };
 
-window.editStaff = async function (id, encName, encMobile) {
+window.editStaff = async function (id, encName, encDesig, encMobile) {
   const name = prompt("Name:", decodeURIComponent(encName));
   if (name === null) return;
+  const designation = prompt("Designation:", decodeURIComponent(encDesig));
+  if (designation === null) return;
   const mobile = prompt("Mobile No.:", decodeURIComponent(encMobile));
   if (mobile === null) return;
 
@@ -232,7 +237,7 @@ window.editStaff = async function (id, encName, encMobile) {
   await fetch(`/api/staff/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", "x-admin-pin": pin },
-    body: JSON.stringify({ name, mobile, ...(photo ? { photo } : {}) })
+    body: JSON.stringify({ name, designation, mobile, ...(photo ? { photo } : {}) })
   });
   await loadStaff();
 };
@@ -273,7 +278,7 @@ async function loadLogs() {
       <tr>
         <td>${r.in_photo ? `<img class="thumb" style="cursor:zoom-in" onclick="zoomPhoto('${r.in_photo}')" src="${r.in_photo}">` : "-"}</td>
         <td>${r.out_photo ? `<img class="thumb" style="cursor:zoom-in" onclick="zoomPhoto('${r.out_photo}')" src="${r.out_photo}">` : "-"}</td>
-        <td>${r.name} <span style="color:#64748b;font-size:11px">(${r.date})</span></td>
+        <td>${r.name} <span style="color:#64748b;font-size:11px">(${r.designation || "-"} | ${r.date})</span></td>
         <td>${r.in_time || "-"}</td>
         <td>${r.out_time || "-"}</td>
         <td><strong>${r.status}</strong></td>
@@ -286,9 +291,7 @@ async function loadLogs() {
 
 function buildReportHtml(data) {
   const rawDays = Array.isArray(data?.days) ? data.days : [];
-  const days = rawDays.map(d =>
-    typeof d === "string" ? { day: d, weekday: "" } : d
-  );
+  const days = rawDays.map(d => typeof d === "string" ? { day: d, weekday: "" } : d);
   const matrix = Array.isArray(data?.matrix) ? data.matrix : [];
 
   const dayHeaders = days
@@ -306,10 +309,10 @@ function buildReportHtml(data) {
     }).join("");
 
     const payable = m.totalDays ?? ((m.present ?? 0) + (m.weekOff ?? 0) + (m.halfDay ?? 0) * 0.5);
-    return `<tr><td>${m.name}</td>${dayCells}<td>${m.present ?? 0}</td><td>${m.halfDay ?? 0}</td><td>${m.absent ?? 0}</td><td>${m.weekOff ?? 0}</td><td>${payable}</td></tr>`;
+    return `<tr><td>${m.name}</td><td>${m.designation || "-"}</td>${dayCells}<td>${m.present ?? 0}</td><td>${m.halfDay ?? 0}</td><td>${m.absent ?? 0}</td><td>${m.weekOff ?? 0}</td><td>${payable}</td></tr>`;
   }).join("");
 
-  return `<html><head><meta charset="utf-8"><style>table{border-collapse:collapse;font-family:Arial,sans-serif;font-size:11px}th,td{border:1px solid #333;padding:4px;white-space:nowrap}th{background:#eef2ff}</style></head><body><h3>HR Attendance — ${data?.month || ""}</h3><table><thead><tr><th>Name</th>${dayHeaders}<th>Present</th><th>Half Day</th><th>Absent</th><th>Week Off</th><th>Total Payable Day</th></tr></thead><tbody>${bodyRows}</tbody></table></body></html>`;
+  return `<html><head><meta charset="utf-8"><style>table{border-collapse:collapse;font-family:Arial,sans-serif;font-size:11px}th,td{border:1px solid #333;padding:4px;white-space:nowrap}th{background:#eef2ff}</style></head><body><h3>HR Attendance — ${data?.month || ""}</h3><table><thead><tr><th>Name</th><th>Designation</th>${dayHeaders}<th>Present</th><th>Half Day</th><th>Absent</th><th>Week Off</th><th>Total Payable Day</th></tr></thead><tbody>${bodyRows}</tbody></table></body></html>`;
 }
 
 window.exportExcel = function () {
@@ -341,8 +344,7 @@ window.downloadBackup = async function () {
 
 window.uploadBackup = function () {
   const inp = document.createElement("input");
-  inp.type = "file";
-  inp.accept = ".json";
+  inp.type = "file"; inp.accept = ".json";
   inp.onchange = async () => {
     const f = inp.files[0];
     if (!f) return;
@@ -361,9 +363,7 @@ window.uploadBackup = function () {
         return;
       }
       if (msg) { msg.style.color = "#16a34a"; msg.textContent = `Restored! Staff: ${out.staffCount}, Logs: ${out.logsCount}`; }
-      await loadStaff();
-      await loadLogs();
-      await loadDeviceLock();
+      await loadStaff(); await loadLogs(); await loadDeviceLock();
     } catch (_) {
       alert("Invalid JSON file");
     }
@@ -462,7 +462,7 @@ async function loadWorkingStaff() {
   if (!res.ok) return;
   const list = await res.json();
   el.innerHTML = list.length
-    ? list.map(w => `<div class="work-item"><img class="avatar" src="${w.photo || ""}"><div style="flex:1"><div><strong>${w.name}</strong></div><div class="meta">IN: ${w.in_time}</div></div><span class="badge">Working</span></div>`).join("")
+    ? list.map(w => `<div class="work-item"><img class="avatar" src="${w.photo || ""}"><div style="flex:1"><div><strong>${w.name}</strong></div><div class="meta">${w.designation ? w.designation + " | " : ""}IN: ${w.in_time}</div></div><span class="badge">Working</span></div>`).join("")
     : `<div class="meta">Abhi koi working nahi hai</div>`;
 }
 
@@ -471,10 +471,7 @@ async function loadWorkingStaff() {
 
   const pairBox = document.getElementById("pairBox");
   const punchApp = document.getElementById("punchApp");
-  const status = document.getElementById("status");
   const ring = document.getElementById("faceRing");
-  const avatar = document.getElementById("punchAvatar");
-  const nameEl = document.getElementById("punchName");
 
   const checkRes = await fetch("/api/device-check", { headers: { "x-device-id": getDeviceId() } });
   if (checkRes.status === 403) {
@@ -490,7 +487,6 @@ async function loadWorkingStaff() {
 
   const staffRes = await fetch("/api/staff-descriptors", { headers: { "x-device-id": getDeviceId() } });
   const staff = staffRes.ok ? await staffRes.json() : [];
-  if (status) status.textContent = "Ready — camera ke samne aao";
 
   setInterval(async () => {
     if (!camStream) return;
@@ -517,10 +513,6 @@ async function loadWorkingStaff() {
       const out = await r.json();
       const finalPhoto = photo || best.s.photo || "";
       const label = `${out.status} (${out.type}) | ${out.time || ""}`;
-
-      if (avatar) avatar.src = finalPhoto;
-      if (nameEl) nameEl.textContent = best.s.name;
-      if (status) status.textContent = label;
 
       if (!out.skipped) {
         showPunchOverlay(finalPhoto, best.s.name, `✓ ${label}`);

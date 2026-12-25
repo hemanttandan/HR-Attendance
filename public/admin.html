@@ -53,6 +53,7 @@
         <h3>Add Staff</h3>
         <div class="toolbar">
           <input id="name" placeholder="Name">
+          <input id="designation" placeholder="Designation (e.g. Accountant)">
           <input id="mobile" placeholder="Mobile">
           <button class="secondary" onclick="toggleCam()">Camera On/Off</button>
           <button onclick="enroll()">Save Face & Staff</button>
@@ -64,7 +65,7 @@
       <div id="tab-dir" class="card" style="display:none">
         <h3>Staff Directory</h3>
         <table>
-          <thead><tr><th>Photo</th><th>Name</th><th>Mobile</th><th>Status</th><th>Action</th></tr></thead>
+          <thead><tr><th>Photo</th><th>Name</th><th>Designation</th><th>Mobile</th><th>Status</th><th>Action</th></tr></thead>
           <tbody id="staffBody"></tbody>
         </table>
       </div>
@@ -82,6 +83,7 @@
           <input id="manualDate" type="date">
           <select id="manualStatus">
             <option value="Present">Present</option>
+            <option value="Half Day">Half Day</option>
             <option value="Absent">Absent</option>
             <option value="Week Off">Week Off</option>
           </select>
@@ -106,6 +108,15 @@
           <button onclick="changeAdminPin()">Update PIN</button>
         </div>
         <div id="pinChangeMsg" style="font-size:13px"></div>
+
+        <hr style="margin:20px 0;border:0;border-top:1px solid #e2e8f0">
+
+        <h3>Database Backup & Restore</h3>
+        <div class="toolbar">
+          <button onclick="downloadBackup()">Download Backup (JSON)</button>
+          <button class="secondary" onclick="uploadBackup()">Restore Backup</button>
+        </div>
+        <div id="backupMsg" style="font-size:13px;color:#16a34a"></div>
       </div>
     </main>
   </div>

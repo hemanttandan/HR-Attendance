@@ -153,15 +153,24 @@ function buildLogsPayload(db, month, filterDate = "") {
     };
   });
 
+  const staffMap = new Map(db.staff.map(s => [String(s.id), s]));
   const monthLogs = db.logs.filter(l => String(l.date || "").startsWith(targetMonth));
   const grouped = new Map();
 
   for (const l of monthLogs) {
     const key = `${l.staffId}__${l.date}`;
+    const sObj = staffMap.get(String(l.staffId));
     if (!grouped.has(key)) {
       grouped.set(key, {
-        staffId: l.staffId, name: l.name, date: l.date,
-        in_time: "", out_time: "", in_photo: "", out_photo: "", status: "Absent"
+        staffId: l.staffId,
+        name: sObj?.name || l.name,
+        designation: sObj?.designation || "-",
+        date: l.date,
+        in_time: "",
+        out_time: "",
+        in_photo: "",
+        out_photo: "",
+        status: "Absent"
       });
     }
     const row = grouped.get(key);
@@ -183,13 +192,22 @@ function buildLogsPayload(db, month, filterDate = "") {
   const monthManual = db.manual.filter(x => String(x.date || "").startsWith(targetMonth));
   for (const mn of monthManual) {
     const key = `${mn.staffId}__${mn.date}`;
+    const sObj = staffMap.get(String(mn.staffId));
     if (!grouped.has(key)) {
       grouped.set(key, {
-        staffId: mn.staffId, name: mn.name, date: mn.date,
-        in_time: "-", out_time: "-", in_photo: "", out_photo: "", status: mn.status
+        staffId: mn.staffId,
+        name: sObj?.name || mn.name,
+        designation: sObj?.designation || "-",
+        date: mn.date,
+        in_time: "-",
+        out_time: "-",
+        in_photo: "",
+        out_photo: "",
+        status: mn.status
       });
     } else {
       grouped.get(key).status = mn.status;
+      if (sObj?.designation) grouped.get(key).designation = sObj.designation;
     }
   }
 
@@ -219,11 +237,11 @@ function buildLogsPayload(db, month, filterDate = "") {
       }
     }
 
-    // Present + Week Off + Half Day (0.5 each)
     const totalPayableDays = present + weekOff + (halfDay * 0.5);
     return {
       staffId: s.id,
       name: s.name,
+      designation: s.designation || "-",
       cells,
       present,
       halfDay,
@@ -281,26 +299,18 @@ app.post("/api/restore", requireAdmin, (req, res) => {
 });
 
 // --- DEVICE LOCK & PAIRING ---
-app.get("/api/device-check", checkDevice, (req, res) => {
-  res.json({ ok: true });
-});
+app.get("/api/device-check", checkDevice, (req, res) => res.json({ ok: true }));
 
 app.post("/api/device-pair", (req, res) => {
   const { pairingCode, deviceId, label } = req.body || {};
   const db = readDb();
-
   if (String(pairingCode || "").trim() !== String(db.settings.pairingCode)) {
     return res.status(401).json({ error: "Invalid pairing code" });
   }
   const cleanId = String(deviceId || "").trim();
   if (!cleanId) return res.status(400).json({ error: "deviceId required" });
-
   if (!isDeviceAllowed(db.settings.allowedDevices, cleanId)) {
-    db.settings.allowedDevices.push({
-      id: cleanId,
-      label: String(label || "Kiosk Device").trim(),
-      pairedAt: new Date().toISOString()
-    });
+    db.settings.allowedDevices.push({ id: cleanId, label: String(label || "Kiosk Device").trim(), pairedAt: new Date().toISOString() });
     writeDb(db);
   }
   res.json({ ok: true, deviceId: cleanId });
@@ -320,27 +330,14 @@ app.post("/api/device-lock", requireAdmin, (req, res) => {
   const { deviceLock, addDeviceId, addLabel, removeDeviceId, rotateCode } = req.body || {};
   if (typeof deviceLock === "boolean") db.settings.deviceLock = deviceLock;
   if (addDeviceId && !isDeviceAllowed(db.settings.allowedDevices, String(addDeviceId))) {
-    db.settings.allowedDevices.push({
-      id: String(addDeviceId),
-      label: String(addLabel || "Admin Device").trim(),
-      pairedAt: new Date().toISOString()
-    });
+    db.settings.allowedDevices.push({ id: String(addDeviceId), label: String(addLabel || "Admin Device").trim(), pairedAt: new Date().toISOString() });
   }
   if (removeDeviceId) {
-    db.settings.allowedDevices = db.settings.allowedDevices.filter(d =>
-      (typeof d === "string" ? d : d.id) !== String(removeDeviceId)
-    );
+    db.settings.allowedDevices = db.settings.allowedDevices.filter(d => (typeof d === "string" ? d : d.id) !== String(removeDeviceId));
   }
-  if (rotateCode) {
-    db.settings.pairingCode = makePairingCode();
-  }
+  if (rotateCode) db.settings.pairingCode = makePairingCode();
   writeDb(db);
-  res.json({
-    ok: true,
-    deviceLock: db.settings.deviceLock,
-    allowedDevices: db.settings.allowedDevices,
-    pairingCode: db.settings.pairingCode
-  });
+  res.json({ ok: true, deviceLock: db.settings.deviceLock, allowedDevices: db.settings.allowedDevices, pairingCode: db.settings.pairingCode });
 });
 
 // --- STAFF ---
@@ -348,12 +345,13 @@ app.get("/api/staff", requireAdmin, (req, res) => res.json(readDb().staff));
 
 app.post("/api/staff", requireAdmin, (req, res) => {
   const db = readDb();
-  const { name, mobile, photo, descriptor } = req.body || {};
+  const { name, designation, mobile, photo, descriptor } = req.body || {};
   if (!name || !Array.isArray(descriptor)) return res.status(400).json({ error: "Name and descriptor required" });
   const now = new Date().toISOString();
   const record = {
     id: `STF-${Date.now()}`,
     name: String(name).trim(),
+    designation: String(designation || "").trim(),
     mobile: String(mobile || "").trim(),
     photo: photo || "",
     descriptor,
@@ -375,6 +373,7 @@ app.put("/api/staff/:id", requireAdmin, (req, res) => {
   db.staff[idx] = {
     ...prev,
     name: req.body?.name !== undefined ? String(req.body.name).trim() : prev.name,
+    designation: req.body?.designation !== undefined ? String(req.body.designation).trim() : (prev.designation || ""),
     mobile: req.body?.mobile !== undefined ? String(req.body.mobile).trim() : prev.mobile,
     photo: req.body?.photo ? req.body.photo : prev.photo,
     active: req.body?.active !== undefined ? (req.body.active ? 1 : 0) : prev.active,
@@ -396,7 +395,7 @@ app.get("/api/staff-descriptors", checkDevice, (req, res) => {
   const db = readDb();
   const list = db.staff
     .filter(s => s.active !== 0 && Array.isArray(s.descriptor))
-    .map(s => ({ id: s.id, name: s.name, photo: s.photo || "", descriptor: s.descriptor }));
+    .map(s => ({ id: s.id, name: s.name, designation: s.designation || "", photo: s.photo || "", descriptor: s.descriptor }));
   res.json(list);
 });
 
@@ -418,6 +417,7 @@ app.get("/api/working-staff", checkDevice, (req, res) => {
       working.push({
         staffId,
         name: s?.name || lastLog.name,
+        designation: s?.designation || "",
         photo: s?.photo || lastLog.photo || "",
         in_time: lastLog.time
       });
@@ -436,13 +436,7 @@ app.post("/api/punch", checkDevice, (req, res) => {
   const lastForToday = db.logs.find(l => String(l.staffId) === String(staffId) && l.date === ist.dateStr);
 
   if (lastForToday && now.getTime() - new Date(lastForToday.ts).getTime() < 120000) {
-    return res.json({
-      ok: true,
-      skipped: true,
-      type: lastForToday.type,
-      time: lastForToday.time,
-      status: "Already punched"
-    });
+    return res.json({ ok: true, skipped: true, type: lastForToday.type, time: lastForToday.time, status: "Already punched" });
   }
 
   const type = lastForToday && lastForToday.type === "IN" ? "OUT" : "IN";
@@ -469,7 +463,7 @@ app.post("/api/manual-punch", requireAdmin, (req, res) => {
   if (!staff) return res.status(404).json({ error: "Staff not found" });
 
   const targetDate = String(date || istParts().dateStr).slice(0, 10);
-  const allowed = ["Present", "Absent", "Week Off"];
+  const allowed = ["Present", "Half Day", "Absent", "Week Off"];
   const finalStatus = allowed.includes(status) ? status : "Present";
 
   const idx = db.manual.findIndex(x => String(x.staffId) === String(staff.id) && x.date === targetDate);
