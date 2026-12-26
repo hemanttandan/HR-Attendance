@@ -1,525 +1,597 @@
-﻿const MODEL_URL = "https://justadudewhohacks.github.io/face-api.js/models";
-let pin = "";
-let modelsReady = false;
-let camStream = null;
-let lastReportData = null;
+﻿const DEVICE_ID_KEY = "hr_device_id";
+const ADMIN_PIN_KEY = "hr_admin_pin";
+
+let stream = null;
+let camOn = false;
+let modelsLoaded = false;
+let staffDescriptors = [];
+let adminPin = "";
+let punchBusy = false;
 let overlayTimer = null;
+let currentLogsPayload = { month: "", days: [], rows: [], matrix: [] };
+let editingStaffId = null;
 
 function getDeviceId() {
-  let id = localStorage.getItem("hr_device_id");
+  let id = localStorage.getItem(DEVICE_ID_KEY);
   if (!id) {
     id = "DEV-" + Math.random().toString(36).slice(2, 10).toUpperCase();
-    localStorage.setItem("hr_device_id", id);
+    localStorage.setItem(DEVICE_ID_KEY, id);
   }
   return id;
 }
 
-function dist(a, b) {
-  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return Infinity;
-  return Math.hypot(...a.map((v, i) => v - b[i]));
+function deviceHeaders(extra = {}) {
+  return { "x-device-id": getDeviceId(), ...extra };
 }
 
-async function initModels() {
-  if (modelsReady) return;
-  await Promise.all([
-    faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
-    faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
-    faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
-  ]);
-  modelsReady = true;
+function adminHeaders(extra = {}) {
+  return { "x-admin-pin": adminPin, ...deviceHeaders(extra) };
 }
 
-async function startCam() {
-  const video = document.getElementById("cam");
-  if (!video || camStream) return;
-  camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
-  video.srcObject = camStream;
-  await video.play();
+function escHtml(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
-function stopCam() {
-  const video = document.getElementById("cam");
-  if (camStream) {
-    camStream.getTracks().forEach(t => t.stop());
-    camStream = null;
+async function loadModels() {
+  if (modelsLoaded || typeof faceapi === "undefined") return;
+  const urls = [
+    "https://justadudewhohacks.github.io/face-api.js/models",
+    "/models"
+  ];
+  for (const base of urls) {
+    try {
+      await Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(base),
+        faceapi.nets.faceLandmark68Net.loadFromUri(base),
+        faceapi.nets.faceRecognitionNet.loadFromUri(base)
+      ]);
+      modelsLoaded = true;
+      return;
+    } catch (_) {}
   }
-  if (video) video.srcObject = null;
 }
 
-function capturePhoto() {
-  const video = document.getElementById("cam");
-  if (!video || !video.videoWidth) return "";
+function captureSnapshot(videoEl, size = 240) {
+  if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return "";
   const c = document.createElement("canvas");
-  c.width = 160; c.height = 120;
+  c.width = size;
+  c.height = size;
   const ctx = c.getContext("2d");
-  ctx.translate(c.width, 0); ctx.scale(-1, 1);
-  ctx.drawImage(video, 0, 0, c.width, c.height);
-  return c.toDataURL("image/jpeg", 0.55);
+  ctx.translate(size, 0);
+  ctx.scale(-1, 1);
+  const vw = videoEl.videoWidth;
+  const vh = videoEl.videoHeight;
+  const side = Math.min(vw, vh);
+  ctx.drawImage(videoEl, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, size, size);
+  return c.toDataURL("image/jpeg", 0.72);
 }
 
-async function getDescriptor() {
+async function toggleCam() {
   const video = document.getElementById("cam");
-  if (!video || !video.videoWidth) return null;
-  const det = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
-    .withFaceLandmarks()
-    .withFaceDescriptor();
-  return det ? Array.from(det.descriptor) : null;
+  if (!video) return;
+  if (camOn) {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null;
+    video.srcObject = null;
+    camOn = false;
+    return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+    camOn = true;
+    await loadModels();
+  } catch (err) {
+    alert("Camera error: " + (err?.message || err));
+  }
 }
 
-function istNowInputValues() {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric", month: "2-digit", day: "2-digit"
-  }).formatToParts(new Date());
-  const get = t => parts.find(p => p.type === t).value;
-  return { month: `${get("year")}-${get("month")}`, date: `${get("year")}-${get("month")}-${get("day")}` };
-}
-
-function showPunchOverlay(photoSrc, personName, text) {
+function showPunchOverlay(person, type, time, shiftDate) {
   const overlay = document.getElementById("punchOverlay");
-  const img = document.getElementById("overlayAvatar");
-  const nameEl = document.getElementById("overlayName");
-  const subEl = document.getElementById("overlaySub");
+  const ring = document.getElementById("faceRing");
   if (!overlay) return;
-
-  if (img) img.src = photoSrc || "";
-  if (nameEl) nameEl.textContent = personName || "";
-  if (subEl) subEl.textContent = text || "";
-
+  document.getElementById("overlayAvatar").src = person.photo || "";
+  document.getElementById("overlayName").textContent = person.name || "";
+  document.getElementById("overlaySub").textContent = `${type} • ${time}${shiftDate ? ` (Shift ${shiftDate})` : ""}`;
   overlay.classList.add("show");
+  if (ring) ring.classList.add("matched");
   clearTimeout(overlayTimer);
   overlayTimer = setTimeout(() => {
     overlay.classList.remove("show");
-  }, 3500);
+    if (ring) ring.classList.remove("matched");
+  }, 2600);
 }
 
-window.zoomPhoto = function (src) {
-  if (!src) return;
-  let modal = document.getElementById("photoZoomModal");
-  if (!modal) {
-    modal = document.createElement("div");
-    modal.id = "photoZoomModal";
-    modal.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;z-index:9999;cursor:pointer;";
-    modal.innerHTML = `<img id="zoomImg" style="max-width:90vw;max-height:90vh;border-radius:12px;border:3px solid #fff;">`;
-    modal.onclick = () => (modal.style.display = "none");
-    document.body.appendChild(modal);
+async function loadWorkingStaff() {
+  const el = document.getElementById("workingList");
+  if (!el) return;
+  try {
+    const res = await fetch("/api/working-staff", { headers: deviceHeaders() });
+    if (res.status === 403) {
+      showPairBox();
+      return;
+    }
+    const list = await res.json();
+    if (!Array.isArray(list) || !list.length) {
+      el.innerHTML = `<div class="meta">Koi staff abhi IN nahi hai</div>`;
+      return;
+    }
+    el.innerHTML = list.map(w => `
+      <div class="work-item">
+        <img class="avatar" src="${escHtml(w.photo || "")}" alt="">
+        <div>
+          <div><strong>${escHtml(w.name)}</strong></div>
+          <div class="meta">${escHtml(w.designation || "Staff")} • IN ${escHtml(w.in_time)}</div>
+        </div>
+        <span class="badge">IN</span>
+      </div>
+    `).join("");
+  } catch (_) {}
+}
+
+function showPairBox() {
+  const pairBox = document.getElementById("pairBox");
+  const punchApp = document.getElementById("punchApp");
+  if (pairBox) pairBox.style.display = "block";
+  if (punchApp) punchApp.style.display = "none";
+}
+
+async function pairThisDevice() {
+  const codeEl = document.getElementById("pairCodeInput");
+  const labelEl = document.getElementById("pairLabelInput");
+  const msgEl = document.getElementById("pairMsg");
+  const pairingCode = (codeEl?.value || "").trim();
+  const label = (labelEl?.value || "Kiosk Device").trim();
+  if (!pairingCode) {
+    if (msgEl) msgEl.textContent = "Pairing code daalo";
+    return;
   }
-  document.getElementById("zoomImg").src = src;
-  modal.style.display = "flex";
-};
+  const res = await fetch("/api/device-pair", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pairingCode, deviceId: getDeviceId(), label })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (msgEl) msgEl.textContent = data.error || "Pairing failed";
+    return;
+  }
+  location.reload();
+}
 
-// ---------------- ADMIN ----------------
-window.unlock = async function () {
-  pin = document.getElementById("pin").value.trim();
-  const res = await fetch("/api/admin/verify", { method: "POST", headers: { "x-admin-pin": pin } });
-  if (!res.ok) return alert("Wrong PIN");
+function euclidean(a, b) {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) {
+    const d = a[i] - b[i];
+    sum += d * d;
+  }
+  return Math.sqrt(sum);
+}
 
+async function recognizeLoop() {
+  const video = document.getElementById("cam");
+  if (video && camOn && modelsLoaded && staffDescriptors.length && !punchBusy && video.readyState >= 2) {
+    try {
+      const det = await faceapi
+        .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ scoreThreshold: 0.5 }))
+        .withFaceLandmarks()
+        .withFaceDescriptor();
+      if (det && det.descriptor) {
+        let best = null;
+        let bestDist = 0.52;
+        for (const s of staffDescriptors) {
+          const dist = euclidean(det.descriptor, s.descriptor);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = s;
+          }
+        }
+        if (best) {
+          punchBusy = true;
+          const photo = captureSnapshot(video, 240);
+          const res = await fetch("/api/punch", {
+            method: "POST",
+            headers: deviceHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ staffId: best.id, name: best.name, photo })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && !data.skipped) {
+            showPunchOverlay(best, data.type || "IN", data.time || "", data.shiftDate || "");
+            await loadWorkingStaff();
+          }
+          setTimeout(() => { punchBusy = false; }, 3500);
+        }
+      }
+    } catch (_) {}
+  }
+  setTimeout(recognizeLoop, 900);
+}
+
+async function initPunchPage() {
+  if (!document.getElementById("punchApp")) return;
+  const check = await fetch("/api/device-check", { headers: deviceHeaders() });
+  if (check.status === 403) {
+    showPairBox();
+    return;
+  }
+  const descRes = await fetch("/api/staff-descriptors", { headers: deviceHeaders() });
+  if (descRes.ok) staffDescriptors = await descRes.json();
+  await loadWorkingStaff();
+  setInterval(loadWorkingStaff, 15000);
+  await toggleCam();
+  recognizeLoop();
+}
+
+// ---------------- ADMIN PANEL ----------------
+function showTab(tab) {
+  for (const t of ["add", "dir", "logs", "device"]) {
+    const pane = document.getElementById("tab-" + t);
+    const nav = document.getElementById("nav-" + t);
+    if (pane) pane.style.display = t === tab ? "block" : "none";
+    if (nav) nav.classList.toggle("active", t === tab);
+  }
+  if (tab === "dir") loadStaff();
+  if (tab === "logs") {
+    loadManualStaffOptions();
+    loadLogs();
+  }
+  if (tab === "device") loadDeviceLock();
+}
+
+async function unlock() {
+  const pinInput = document.getElementById("pin");
+  const candidate = (pinInput?.value || "").trim();
+  if (!candidate) return;
+  const res = await fetch("/api/admin/verify", {
+    method: "POST",
+    headers: { "x-admin-pin": candidate }
+  });
+  if (!res.ok) {
+    alert("Invalid Admin PIN");
+    return;
+  }
+  adminPin = candidate;
+  sessionStorage.setItem(ADMIN_PIN_KEY, adminPin);
   document.getElementById("lockBox").style.display = "none";
   document.getElementById("appShell").style.display = "flex";
   document.getElementById("logoutBtn").style.display = "inline-block";
 
-  const { month, date } = istNowInputValues();
-  if (document.getElementById("monthPicker")) document.getElementById("monthPicker").value = month;
-  if (document.getElementById("manualDate")) document.getElementById("manualDate").value = date;
+  const now = new Date();
+  const istMonth = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit" }).format(now);
+  const istDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  const mp = document.getElementById("monthPicker");
+  const md = document.getElementById("manualDate");
+  if (mp && !mp.value) mp.value = istMonth;
+  if (md && !md.value) md.value = istDate;
 
-  await Promise.allSettled([
-    (async () => { await initModels(); await startCam(); })(),
-    loadStaff(),
-    loadLogs(),
-    loadDeviceLock()
-  ]);
-};
+  await loadStaff();
+}
 
-window.logout = function () { pin = ""; stopCam(); location.href = "/"; };
+function logout() {
+  adminPin = "";
+  sessionStorage.removeItem(ADMIN_PIN_KEY);
+  location.reload();
+}
 
-window.showTab = async function (tab) {
-  for (const t of ["add", "dir", "logs", "device"]) {
-    const el = document.getElementById(`tab-${t}`);
-    const nav = document.getElementById(`nav-${t}`);
-    if (el) el.style.display = t === tab ? "block" : "none";
-    if (nav) nav.classList.toggle("active", t === tab);
-  }
-  if (tab === "add") await startCam();
-  else stopCam();
-  if (tab === "dir") await loadStaff();
-  if (tab === "logs") { await loadStaff(); await loadLogs(); }
-  if (tab === "device") await loadDeviceLock();
-};
-
-window.toggleCam = async function () {
-  if (camStream) stopCam();
-  else await startCam();
-};
-
-window.enroll = async function () {
+async function enroll() {
   const name = document.getElementById("name").value.trim();
   const designation = document.getElementById("designation").value.trim();
   const mobile = document.getElementById("mobile").value.trim();
-  if (!camStream) await startCam();
-  const descriptor = await getDescriptor();
-  if (!name || !descriptor) return alert("Name aur face dono chahiye");
-  const photo = capturePhoto();
+  const statusEl = document.getElementById("enrollStatus");
+  const video = document.getElementById("cam");
 
-  const res = await fetch("/api/staff", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-admin-pin": pin },
-    body: JSON.stringify({ name, designation, mobile, photo, descriptor })
+  if (!name) return alert("Name daalo");
+  if (!camOn) await toggleCam();
+  if (!modelsLoaded) await loadModels();
+
+  const det = await faceapi
+    .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ scoreThreshold: 0.5 }))
+    .withFaceLandmarks()
+    .withFaceDescriptor();
+  if (!det || !det.descriptor) {
+    if (statusEl) statusEl.textContent = "Face clear nahi dikh raha, dobara try karo.";
+    return;
+  }
+
+  const photo = captureSnapshot(video, 240);
+  const descriptor = Array.from(det.descriptor);
+
+  const url = editingStaffId ? `/api/staff/${encodeURIComponent(editingStaffId)}` : "/api/staff";
+  const method = editingStaffId ? "PUT" : "POST";
+  const res = await fetch(url, {
+    method,
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ name, designation, mobile, photo, descriptor, active: 1 })
   });
-  if (!res.ok) return alert("Error saving staff");
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return alert(data.error || "Save failed");
+
+  editingStaffId = null;
   document.getElementById("name").value = "";
   document.getElementById("designation").value = "";
   document.getElementById("mobile").value = "";
-  document.getElementById("enrollStatus").textContent = `Saved: ${name}`;
+  if (statusEl) statusEl.textContent = data.duplicate ? "Duplicate skipped (already saved)" : "Saved successfully";
   await loadStaff();
-};
-
-async function loadStaff() {
-  try {
-    const res = await fetch("/api/staff", { headers: { "x-admin-pin": pin } });
-    if (!res.ok) return;
-    const list = await res.json();
-    const sel = document.getElementById("manualStaff");
-    if (sel) sel.innerHTML = list.map(s => `<option value="${s.id}">${s.name}</option>`).join("");
-
-    const tbody = document.getElementById("staffBody");
-    if (!tbody) return;
-    tbody.innerHTML = list.map(s => `
-      <tr>
-        <td>${s.photo ? `<img class="thumb" style="cursor:zoom-in" onclick="zoomPhoto('${s.photo}')" src="${s.photo}">` : "-"}</td>
-        <td>${s.name}</td>
-        <td>${s.designation || "-"}</td>
-        <td>${s.mobile || "-"}</td>
-        <td><button class="secondary" onclick="toggleActive('${s.id}', ${s.active ? 0 : 1})">${s.active ? "Active" : "Inactive"}</button></td>
-        <td>
-          <button onclick="editStaff('${s.id}', '${encodeURIComponent(s.name)}', '${encodeURIComponent(s.designation || "")}', '${encodeURIComponent(s.mobile || "")}')">Edit</button>
-          <button class="danger" onclick="deleteStaff('${s.id}')">Delete</button>
-        </td>
-      </tr>
-    `).join("");
-  } catch (err) {
-    console.error("loadStaff failed:", err);
-  }
 }
 
-window.toggleActive = async function (id, active) {
-  await fetch(`/api/staff/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", "x-admin-pin": pin },
-    body: JSON.stringify({ active })
+async function loadStaff() {
+  const body = document.getElementById("staffBody");
+  if (!body) return;
+  const res = await fetch("/api/staff", { headers: adminHeaders() });
+  if (!res.ok) return;
+  const list = await res.json();
+  body.innerHTML = list.map(s => `
+    <tr>
+      <td><img class="thumb" src="${escHtml(s.photo || "")}" alt=""></td>
+      <td>${escHtml(s.name)}</td>
+      <td>${escHtml(s.designation || "-")}</td>
+      <td>${escHtml(s.mobile || "-")}</td>
+      <td>${s.active === 0 ? "Inactive" : "Active"}</td>
+      <td>
+        <button class="secondary" onclick='editStaff(${JSON.stringify(s.id)}, ${JSON.stringify(s.name)}, ${JSON.stringify(s.designation || "")}, ${JSON.stringify(s.mobile || "")})'>Edit</button>
+        <button class="danger" onclick='deleteStaff(${JSON.stringify(s.id)})'>Delete</button>
+      </td>
+    </tr>
+  `).join("");
+}
+
+function editStaff(id, name, designation, mobile) {
+  editingStaffId = id;
+  document.getElementById("name").value = name;
+  document.getElementById("designation").value = designation;
+  document.getElementById("mobile").value = mobile;
+  showTab("add");
+  document.getElementById("enrollStatus").textContent = `Editing ${name} — face capture karke Save karo.`;
+}
+
+async function deleteStaff(id) {
+  if (!confirm("Staff ko directory se delete karna hai?")) return;
+  const res = await fetch(`/api/staff/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    headers: adminHeaders()
   });
-  await loadStaff();
-};
+  if (res.ok) await loadStaff();
+}
 
-window.editStaff = async function (id, encName, encDesig, encMobile) {
-  const name = prompt("Name:", decodeURIComponent(encName));
-  if (name === null) return;
-  const designation = prompt("Designation:", decodeURIComponent(encDesig));
-  if (designation === null) return;
-  const mobile = prompt("Mobile No.:", decodeURIComponent(encMobile));
-  if (mobile === null) return;
+async function loadManualStaffOptions() {
+  const sel = document.getElementById("manualStaff");
+  if (!sel) return;
+  const res = await fetch("/api/staff", { headers: adminHeaders() });
+  if (!res.ok) return;
+  const list = await res.json();
+  sel.innerHTML = list.map(s => `<option value="${escHtml(s.id)}">${escHtml(s.name)}</option>`).join("");
+}
 
-  let photo = "";
-  if (confirm("Photo bhi update karna hai?")) {
-    photo = await new Promise(resolve => {
-      const inp = document.createElement("input");
-      inp.type = "file"; inp.accept = "image/*";
-      inp.onchange = () => {
-        const f = inp.files[0];
-        if (!f) return resolve("");
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ""));
-        reader.readAsDataURL(f);
-      };
-      inp.click();
-    });
-  }
-
-  await fetch(`/api/staff/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", "x-admin-pin": pin },
-    body: JSON.stringify({ name, designation, mobile, ...(photo ? { photo } : {}) })
-  });
-  await loadStaff();
-};
-
-window.deleteStaff = async function (id) {
-  if (!confirm("Delete staff?")) return;
-  await fetch(`/api/staff/${id}`, { method: "DELETE", headers: { "x-admin-pin": pin } });
-  await loadStaff();
-};
-
-window.manualPunch = async function () {
+async function manualPunch() {
   const staffId = document.getElementById("manualStaff").value;
   const date = document.getElementById("manualDate").value;
   const status = document.getElementById("manualStatus").value;
   const res = await fetch("/api/manual-punch", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-admin-pin": pin },
+    headers: adminHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ staffId, date, status })
   });
-  if (!res.ok) return alert("Manual entry failed");
-  await loadLogs();
-};
+  if (res.ok) await loadLogs();
+}
 
 async function loadLogs() {
-  const tbody = document.getElementById("logsBody");
-  try {
-    const month = document.getElementById("monthPicker")?.value || "";
-    const date = document.getElementById("dateFilter")?.value || "";
-    const res = await fetch(`/api/logs?month=${encodeURIComponent(month)}&date=${encodeURIComponent(date)}`, {
-      headers: { "x-admin-pin": pin }
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    lastReportData = data;
-    const rows = Array.isArray(data?.rows) ? data.rows : [];
-    if (!tbody) return;
-    tbody.innerHTML = rows.map(r => `
-      <tr>
-        <td>${r.in_photo ? `<img class="thumb" style="cursor:zoom-in" onclick="zoomPhoto('${r.in_photo}')" src="${r.in_photo}">` : "-"}</td>
-        <td>${r.out_photo ? `<img class="thumb" style="cursor:zoom-in" onclick="zoomPhoto('${r.out_photo}')" src="${r.out_photo}">` : "-"}</td>
-        <td>${r.name} <span style="color:#64748b;font-size:11px">(${r.designation || "-"} | ${r.date})</span></td>
-        <td>${r.in_time || "-"}</td>
-        <td>${r.out_time || "-"}</td>
-        <td><strong>${r.status}</strong></td>
-      </tr>
-    `).join("");
-  } catch (err) {
-    console.error("loadLogs failed:", err);
+  const body = document.getElementById("logsBody");
+  if (!body) return;
+  const month = document.getElementById("monthPicker")?.value || "";
+  const date = document.getElementById("dateFilter")?.value || "";
+  const q = new URLSearchParams({ month, date }).toString();
+  const res = await fetch(`/api/logs?${q}`, { headers: adminHeaders() });
+  if (!res.ok) return;
+  const payload = await res.json();
+  currentLogsPayload = payload;
+  const rows = Array.isArray(payload.rows) ? payload.rows : [];
+
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="7">No punch logs found</td></tr>`;
+    return;
+  }
+
+  body.innerHTML = rows.map(r => `
+    <tr>
+      <td>${r.in_photo ? `<img class="thumb" src="${escHtml(r.in_photo)}" alt="">` : "-"}</td>
+      <td>${r.out_photo ? `<img class="thumb" src="${escHtml(r.out_photo)}" alt="">` : "-"}</td>
+      <td>${escHtml(r.name)}<br><small style="color:var(--mute)">${escHtml(r.date || "")}</small></td>
+      <td>${escHtml(r.in_time || "-")}</td>
+      <td>${escHtml(r.out_time || "-")}</td>
+      <td>${escHtml(r.status || "Absent")}</td>
+      <td>
+        <button class="danger" onclick='deleteLogRow(${JSON.stringify(r.staffId)}, ${JSON.stringify(r.date)}, ${JSON.stringify(r.id || "")})'>Delete</button>
+      </td>
+    </tr>
+  `).join("");
+}
+
+async function deleteLogRow(staffId, date, rowId) {
+  if (!confirm(`Is punch log (${date}) ko delete karna hai?`)) return;
+  const url = (staffId && date)
+    ? `/api/logs?staffId=${encodeURIComponent(staffId)}&date=${encodeURIComponent(date)}`
+    : `/api/logs/${encodeURIComponent(rowId)}`;
+  const res = await fetch(url, {
+    method: "DELETE",
+    headers: adminHeaders()
+  });
+  if (res.ok) {
+    await loadLogs();
+  } else {
+    const err = await res.json().catch(() => ({}));
+    alert(err.error || "Delete failed");
   }
 }
 
-function buildReportHtml(data) {
-  const rawDays = Array.isArray(data?.days) ? data.days : [];
-  const days = rawDays.map(d => typeof d === "string" ? { day: d, weekday: "" } : d);
-  const matrix = Array.isArray(data?.matrix) ? data.matrix : [];
-
-  const dayHeaders = days
-    .map(d => `<th><div>${d.day}</div><div style="font-size:9px;font-weight:400">${d.weekday || ""}</div></th>`)
-    .join("");
-
-  const bodyRows = matrix.map(m => {
-    const dayCells = days.map(d => {
-      const c = (m.cells && m.cells[d.day]) || { in_time: "-", out_time: "-", status: "Absent" };
-      const remark =
-        c.status === "Week Off" ? "WO" :
-        c.status === "Half Day" ? "HD" :
-        c.status === "Present" ? "P" : "A";
-      return `<td style="text-align:center;line-height:1.25"><div>${remark}</div><div style="font-size:9px">${c.in_time}/${c.out_time}</div></td>`;
-    }).join("");
-
-    const payable = m.totalDays ?? ((m.present ?? 0) + (m.weekOff ?? 0) + (m.halfDay ?? 0) * 0.5);
-    return `<tr><td>${m.name}</td><td>${m.designation || "-"}</td>${dayCells}<td>${m.present ?? 0}</td><td>${m.halfDay ?? 0}</td><td>${m.absent ?? 0}</td><td>${m.weekOff ?? 0}</td><td>${payable}</td></tr>`;
-  }).join("");
-
-  return `<html><head><meta charset="utf-8"><style>table{border-collapse:collapse;font-family:Arial,sans-serif;font-size:11px}th,td{border:1px solid #333;padding:4px;white-space:nowrap}th{background:#eef2ff}</style></head><body><h3>HR Attendance — ${data?.month || ""}</h3><table><thead><tr><th>Name</th><th>Designation</th>${dayHeaders}<th>Present</th><th>Half Day</th><th>Absent</th><th>Week Off</th><th>Total Payable Day</th></tr></thead><tbody>${bodyRows}</tbody></table></body></html>`;
-}
-
-window.exportExcel = function () {
-  if (!lastReportData) return;
-  const blob = new Blob([buildReportHtml(lastReportData)], { type: "application/vnd.ms-excel;charset=utf-8;" });
+function exportExcel() {
+  const matrix = currentLogsPayload.matrix || [];
+  const days = currentLogsPayload.days || [];
+  const headers = ["Name", "Designation", ...days.map(d => d.day), "Present", "Half Day", "Week Off", "Absent", "Total Payable Days"];
+  const lines = [headers.join(",")];
+  for (const m of matrix) {
+    const cells = days.map(d => `"${(m.cells?.[d.day]?.status || "Absent").replace(/"/g, '""')}"`);
+    lines.push([
+      `"${String(m.name || "").replace(/"/g, '""')}"`,
+      `"${String(m.designation || "").replace(/"/g, '""')}"`,
+      ...cells,
+      m.present ?? 0,
+      m.halfDay ?? 0,
+      m.weekOff ?? 0,
+      m.absent ?? 0,
+      m.totalDays ?? 0
+    ].join(","));
+  }
+  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `attendance-${lastReportData.month || "report"}.xls`;
+  a.download = `attendance_${currentLogsPayload.month || "report"}.csv`;
   a.click();
-};
+}
 
-window.exportPdf = function () {
-  if (!lastReportData) return;
-  const w = window.open("", "_blank");
-  w.document.write(buildReportHtml(lastReportData));
-  w.document.close(); w.focus(); w.print();
-};
+function exportPdf() {
+  window.print();
+}
 
-// ---------------- BACKUP & RESTORE ----------------
-window.downloadBackup = async function () {
-  const res = await fetch("/api/backup", { headers: { "x-admin-pin": pin } });
+async function loadDeviceLock() {
+  const wrap = document.getElementById("deviceLockStatus");
+  if (!wrap) return;
+  const res = await fetch("/api/device-lock", { headers: adminHeaders() });
+  if (!res.ok) return;
+  const data = await res.json();
+  const devs = Array.isArray(data.allowedDevices) ? data.allowedDevices : [];
+  wrap.innerHTML = `
+    <div class="toolbar">
+      <span class="code-pill">Code: ${escHtml(data.pairingCode || "")}</span>
+      <button onclick="toggleDeviceLock(${!data.deviceLock})">${data.deviceLock ? "Disable Lock" : "Enable Lock"}</button>
+      <button class="secondary" onclick="rotatePairingCode()">Rotate Code</button>
+      <button onclick="pairCurrentAdminDevice()">Pair This Browser</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Label</th><th>Device ID</th><th>Paired At</th><th>Last Seen</th><th>Action</th></tr></thead>
+        <tbody>
+          ${devs.map(d => {
+            const obj = typeof d === "string" ? { id: d, label: "Device" } : d;
+            return `
+              <tr>
+                <td>${escHtml(obj.label || "Device")}</td>
+                <td>${escHtml(obj.id)}</td>
+                <td>${escHtml(obj.pairedAt ? new Date(obj.pairedAt).toLocaleString("en-IN") : "-")}</td>
+                <td>${escHtml(obj.lastSeenAt ? new Date(obj.lastSeenAt).toLocaleString("en-IN") : "-")}</td>
+                <td><button class="danger" onclick='revokeDevice(${JSON.stringify(obj.id)})'>Revoke</button></td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+async function toggleDeviceLock(nextState) {
+  await fetch("/api/device-lock", {
+    method: "POST",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ deviceLock: nextState })
+  });
+  await loadDeviceLock();
+}
+
+async function rotatePairingCode() {
+  await fetch("/api/device-lock", {
+    method: "POST",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ rotateCode: true })
+  });
+  await loadDeviceLock();
+}
+
+async function pairCurrentAdminDevice() {
+  await fetch("/api/device-lock", {
+    method: "POST",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ addDeviceId: getDeviceId(), addLabel: "Admin Browser" })
+  });
+  await loadDeviceLock();
+}
+
+async function revokeDevice(deviceId) {
+  await fetch("/api/device-lock", {
+    method: "POST",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ removeDeviceId: deviceId })
+  });
+  await loadDeviceLock();
+}
+
+async function changeAdminPin() {
+  const currentPin = document.getElementById("currentAdminPin").value;
+  const newPin = document.getElementById("newAdminPin").value;
+  const msg = document.getElementById("pinChangeMsg");
+  const res = await fetch("/api/admin/change-pin", {
+    method: "POST",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ currentPin, newPin })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (msg) { msg.style.color = "#ff4d7d"; msg.textContent = data.error || "PIN update failed"; }
+    return;
+  }
+  adminPin = newPin;
+  sessionStorage.setItem(ADMIN_PIN_KEY, adminPin);
+  if (msg) { msg.style.color = "#2ee6c5"; msg.textContent = "Admin PIN updated"; }
+}
+
+async function downloadBackup() {
+  const res = await fetch("/api/backup", { headers: adminHeaders() });
   if (!res.ok) return alert("Backup failed");
   const blob = await res.blob();
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = `attendance_backup_${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
-};
+}
 
-window.uploadBackup = function () {
-  const inp = document.createElement("input");
-  inp.type = "file"; inp.accept = ".json";
-  inp.onchange = async () => {
-    const f = inp.files[0];
-    if (!f) return;
-    try {
-      const text = await f.text();
-      const json = JSON.parse(text);
-      const res = await fetch("/api/restore", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-admin-pin": pin },
-        body: JSON.stringify(json)
-      });
-      const out = await res.json();
-      const msg = document.getElementById("backupMsg");
-      if (!res.ok) {
-        if (msg) { msg.style.color = "#dc2626"; msg.textContent = out.error || "Restore failed"; }
-        return;
-      }
-      if (msg) { msg.style.color = "#16a34a"; msg.textContent = `Restored! Staff: ${out.staffCount}, Logs: ${out.logsCount}`; }
-      await loadStaff(); await loadLogs(); await loadDeviceLock();
-    } catch (_) {
-      alert("Invalid JSON file");
-    }
+function uploadBackup() {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "application/json";
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const res = await fetch("/api/restore", {
+      method: "POST",
+      headers: adminHeaders({ "Content-Type": "application/json" }),
+      body: text
+    });
+    const data = await res.json().catch(() => ({}));
+    const msg = document.getElementById("backupMsg");
+    if (!res.ok) return alert(data.error || "Restore failed");
+    if (msg) msg.textContent = `Restored: ${data.staffCount} staff, ${data.logsCount} logs`;
+    await loadStaff();
   };
-  inp.click();
-};
-
-// ---------------- DEVICE LOCK & ADMIN PIN ----------------
-async function loadDeviceLock() {
-  const el = document.getElementById("deviceLockStatus");
-  if (!el) return;
-  const res = await fetch("/api/device-lock", { headers: { "x-admin-pin": pin } });
-  if (!res.ok) return;
-  const data = await res.json();
-  const listHtml = (data.allowedDevices || []).map(d => {
-    const id = typeof d === "string" ? d : d.id;
-    const label = typeof d === "string" ? "Device" : (d.label || "Device");
-    return `<div style="margin:6px 0"><strong>${label}</strong> (${id}) <button class="danger" style="padding:3px 8px;font-size:11px" onclick="removeDevice('${id}')">Remove</button></div>`;
-  }).join("") || "<div>None</div>";
-
-  el.innerHTML = `
-    <p>Current Device ID: <span class="code-pill">${getDeviceId()}</span></p>
-    <p>Lock Status: <strong>${data.deviceLock ? "ON" : "OFF"}</strong></p>
-    <p>Pairing Code: <span class="code-pill">${data.pairingCode || "-"}</span>
-      <button class="secondary" style="padding:4px 10px;font-size:12px" onclick="rotatePairingCode()">New Code</button>
-    </p>
-    <div class="toolbar">
-      <button onclick="setDeviceLock(${!data.deviceLock})">${data.deviceLock ? "Disable Lock" : "Enable Lock"}</button>
-      <button onclick="authorizeThisDevice()">Authorize This Device</button>
-    </div>
-    <div style="margin-top:12px"><strong>Allowed Devices:</strong>${listHtml}</div>
-  `;
+  input.click();
 }
 
-window.setDeviceLock = async function (enable) {
-  await fetch("/api/device-lock", { method: "POST", headers: { "Content-Type": "application/json", "x-admin-pin": pin }, body: JSON.stringify({ deviceLock: enable }) });
-  await loadDeviceLock();
-};
-window.authorizeThisDevice = async function () {
-  await fetch("/api/device-lock", { method: "POST", headers: { "Content-Type": "application/json", "x-admin-pin": pin }, body: JSON.stringify({ addDeviceId: getDeviceId(), addLabel: "Admin Browser" }) });
-  await loadDeviceLock();
-};
-window.removeDevice = async function (id) {
-  await fetch("/api/device-lock", { method: "POST", headers: { "Content-Type": "application/json", "x-admin-pin": pin }, body: JSON.stringify({ removeDeviceId: id }) });
-  await loadDeviceLock();
-};
-window.rotatePairingCode = async function () {
-  await fetch("/api/device-lock", { method: "POST", headers: { "Content-Type": "application/json", "x-admin-pin": pin }, body: JSON.stringify({ rotateCode: true }) });
-  await loadDeviceLock();
-};
-
-window.changeAdminPin = async function () {
-  const currentPin = document.getElementById("currentAdminPin")?.value.trim() || "";
-  const newPin = document.getElementById("newAdminPin")?.value.trim() || "";
-  const msg = document.getElementById("pinChangeMsg");
-
-  const res = await fetch("/api/admin/change-pin", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-admin-pin": pin },
-    body: JSON.stringify({ currentPin, newPin })
-  });
-  const out = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    if (msg) { msg.style.color = "#dc2626"; msg.textContent = out.error || "PIN update nahi hua"; }
-    return;
-  }
-  pin = newPin;
-  document.getElementById("currentAdminPin").value = "";
-  document.getElementById("newAdminPin").value = "";
-  if (msg) { msg.style.color = "#16a34a"; msg.textContent = "Admin PIN update ho gaya!"; }
-};
-
-// ---------------- PUNCH SCREEN ----------------
-window.pairThisDevice = async function () {
-  const pairingCode = document.getElementById("pairCodeInput")?.value.trim() || "";
-  const label = document.getElementById("pairLabelInput")?.value.trim() || "Kiosk Device";
-  const msg = document.getElementById("pairMsg");
-
-  const res = await fetch("/api/device-pair", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ pairingCode, deviceId: getDeviceId(), label })
-  });
-  const out = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    if (msg) msg.textContent = out.error || "Pairing failed";
-    return;
-  }
-  location.reload();
-};
-
-async function loadWorkingStaff() {
-  const el = document.getElementById("workingList");
-  if (!el) return;
-  const res = await fetch("/api/working-staff", { headers: { "x-device-id": getDeviceId() } });
-  if (!res.ok) return;
-  const list = await res.json();
-  el.innerHTML = list.length
-    ? list.map(w => `<div class="work-item"><img class="avatar" src="${w.photo || ""}"><div style="flex:1"><div><strong>${w.name}</strong></div><div class="meta">${w.designation ? w.designation + " | " : ""}IN: ${w.in_time}</div></div><span class="badge">Working</span></div>`).join("")
-    : `<div class="meta">Abhi koi working nahi hai</div>`;
-}
-
-(async function () {
-  if (document.getElementById("pin")) return;
-
-  const pairBox = document.getElementById("pairBox");
-  const punchApp = document.getElementById("punchApp");
-  const ring = document.getElementById("faceRing");
-
-  const checkRes = await fetch("/api/device-check", { headers: { "x-device-id": getDeviceId() } });
-  if (checkRes.status === 403) {
-    if (punchApp) punchApp.style.display = "none";
-    if (pairBox) pairBox.style.display = "block";
-    return;
-  }
-
-  await initModels();
-  await startCam();
-  await loadWorkingStaff();
-  setInterval(loadWorkingStaff, 10000);
-
-  const staffRes = await fetch("/api/staff-descriptors", { headers: { "x-device-id": getDeviceId() } });
-  const staff = staffRes.ok ? await staffRes.json() : [];
-
-  setInterval(async () => {
-    if (!camStream) return;
-    const desc = await getDescriptor();
-    if (!desc) {
-      if (ring) ring.classList.remove("matched");
-      return;
+document.addEventListener("DOMContentLoaded", () => {
+  initPunchPage();
+  if (document.getElementById("appShell")) {
+    const saved = sessionStorage.getItem(ADMIN_PIN_KEY);
+    if (saved) {
+      const pinInput = document.getElementById("pin");
+      if (pinInput) pinInput.value = saved;
+      unlock();
     }
-    let best = null;
-    for (const s of staff) {
-      if (!Array.isArray(s.descriptor)) continue;
-      const d = dist(desc, s.descriptor);
-      if (!best || d < best.d) best = { s, d };
-    }
-    if (best && best.d < 0.55) {
-      if (ring) ring.classList.add("matched");
-      const photo = capturePhoto();
-      const r = await fetch("/api/punch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-device-id": getDeviceId() },
-        body: JSON.stringify({ staffId: best.s.id, name: best.s.name, photo })
-      });
-      if (!r.ok) return;
-      const out = await r.json();
-      const finalPhoto = photo || best.s.photo || "";
-      const label = `${out.status} (${out.type}) | ${out.time || ""}`;
-
-      if (!out.skipped) {
-        showPunchOverlay(finalPhoto, best.s.name, `✓ ${label}`);
-      }
-      await loadWorkingStaff();
-    } else if (ring) {
-      ring.classList.remove("matched");
-    }
-  }, 2000);
-})();
+  }
+});
