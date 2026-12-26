@@ -462,6 +462,32 @@ app.get("/api/logs", requireAdmin, (req, res) => {
   res.json(buildLogsPayload(db, String(req.query.month || ""), String(req.query.date || "")));
 });
 
+app.post("/api/logs/delete", requireAdmin, async (req, res) => {
+  await writeQueue.catch(() => {});
+  const db = readDb();
+  const { staffId, date, id } = req.body || {};
+  const beforeLogs = db.logs.length;
+  const beforeManual = db.manual.length;
+
+  if (staffId && date) {
+    db.logs = db.logs.filter(l => !(String(l.staffId) === String(staffId) && getLogShiftDate(l) === String(date)));
+    db.manual = db.manual.filter(m => !(String(m.staffId) === String(staffId) && String(m.date) === String(date)));
+  } else if (id) {
+    const rawId = String(id);
+    if (rawId.startsWith("MAN__")) {
+      const [, mStaffId, mDate] = rawId.split("__");
+      db.manual = db.manual.filter(m => !(String(m.staffId) === String(mStaffId) && m.date === mDate));
+    } else {
+      db.logs = db.logs.filter(l => String(l.id) !== rawId);
+    }
+  } else {
+    return res.status(400).json({ error: "staffId + date or id required" });
+  }
+
+  await writeDb(db);
+  res.json({ ok: true, deletedLogs: beforeLogs - db.logs.length, deletedManual: beforeManual - db.manual.length });
+});
+
 app.get("/admin", (req, res) => res.sendFile(path.join(__dirname, "public", "admin.html")));
 
 initMongo()
