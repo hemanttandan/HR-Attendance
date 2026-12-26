@@ -417,18 +417,24 @@ async function loadLogs() {
 
 async function deleteLogRow(staffId, date, rowId) {
   if (!confirm(`Is punch log (${date}) ko delete karna hai?`)) return;
-  const url = (staffId && date)
-    ? `/api/logs?staffId=${encodeURIComponent(staffId)}&date=${encodeURIComponent(date)}`
-    : `/api/logs/${encodeURIComponent(rowId)}`;
-  const res = await fetch(url, {
-    method: "DELETE",
-    headers: adminHeaders()
-  });
+
+  let res = await fetch(
+    `/api/logs?staffId=${encodeURIComponent(staffId || "")}&date=${encodeURIComponent(date || "")}`,
+    { method: "DELETE", headers: adminHeaders() }
+  );
+
+  if (res.status === 404 && rowId) {
+    res = await fetch(
+      `/api/logs/${encodeURIComponent(rowId)}`,
+      { method: "DELETE", headers: adminHeaders() }
+    );
+  }
+
   if (res.ok) {
     await loadLogs();
   } else {
     const err = await res.json().catch(() => ({}));
-    alert(err.error || "Delete failed");
+    alert(err.error || `Delete failed (${res.status})`);
   }
 }
 
