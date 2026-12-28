@@ -95,6 +95,8 @@ function writeDb(db) {
       );
     })
     .catch(err => console.error("MongoDB write failed:", err));
+
+  return writeQueue;
 }
 
 function getCurrentAdminPin() {
@@ -261,14 +263,14 @@ function buildLogsPayload(db, month, filterDate = "") {
 
 app.post("/api/admin/verify", requireAdmin, (req, res) => res.json({ ok: true }));
 
-app.post("/api/admin/change-pin", requireAdmin, (req, res) => {
+app.post("/api/admin/change-pin", requireAdmin, async (req, res) => {
   const { currentPin, newPin } = req.body || {};
   if (String(currentPin || "") !== getCurrentAdminPin()) return res.status(400).json({ error: "Current PIN galat hai" });
   const cleanNew = String(newPin || "").trim();
   if (cleanNew.length < 4) return res.status(400).json({ error: "New PIN kam se kam 4 characters ka hona chahiye" });
   const db = readDb();
   db.settings.adminPin = cleanNew;
-  writeDb(db);
+  await writeDb(db);
   res.json({ ok: true });
 });
 
@@ -279,7 +281,7 @@ app.get("/api/backup", requireAdmin, (req, res) => {
   res.send(JSON.stringify(db, null, 2));
 });
 
-app.post("/api/restore", requireAdmin, (req, res) => {
+app.post("/api/restore", requireAdmin, async (req, res) => {
   const incoming = req.body;
   if (!incoming || !Array.isArray(incoming.staff) || !Array.isArray(incoming.logs)) {
     return res.status(400).json({ error: "Invalid backup file" });
@@ -293,13 +295,13 @@ app.post("/api/restore", requireAdmin, (req, res) => {
       ? { ...current.settings, ...incoming.settings }
       : current.settings
   };
-  writeDb(safeDb);
+  await writeDb(safeDb);
   res.json({ ok: true, staffCount: safeDb.staff.length, logsCount: safeDb.logs.length });
 });
 
 app.get("/api/device-check", checkDevice, (req, res) => res.json({ ok: true }));
 
-app.post("/api/device-pair", (req, res) => {
+app.post("/api/device-pair", async (req, res) => {
   const { pairingCode, deviceId, label } = req.body || {};
   const db = readDb();
   if (String(pairingCode || "").trim() !== String(db.settings.pairingCode)) return res.status(401).json({ error: "Invalid pairing code" });
@@ -307,7 +309,7 @@ app.post("/api/device-pair", (req, res) => {
   if (!cleanId) return res.status(400).json({ error: "deviceId required" });
   if (!isDeviceAllowed(db.settings.allowedDevices, cleanId)) {
     db.settings.allowedDevices.push({ id: cleanId, label: String(label || "Kiosk Device").trim(), pairedAt: new Date().toISOString() });
-    writeDb(db);
+    await writeDb(db);
   }
   res.json({ ok: true, deviceId: cleanId });
 });
@@ -317,7 +319,7 @@ app.get("/api/device-lock", requireAdmin, (req, res) => {
   res.json({ deviceLock: db.settings.deviceLock, allowedDevices: db.settings.allowedDevices, pairingCode: db.settings.pairingCode });
 });
 
-app.post("/api/device-lock", requireAdmin, (req, res) => {
+app.post("/api/device-lock", requireAdmin, async (req, res) => {
   const db = readDb();
   const { deviceLock, addDeviceId, addLabel, removeDeviceId, rotateCode } = req.body || {};
   if (typeof deviceLock === "boolean") db.settings.deviceLock = deviceLock;
@@ -328,13 +330,13 @@ app.post("/api/device-lock", requireAdmin, (req, res) => {
     db.settings.allowedDevices = db.settings.allowedDevices.filter(d => (typeof d === "string" ? d : d.id) !== String(removeDeviceId));
   }
   if (rotateCode) db.settings.pairingCode = makePairingCode();
-  writeDb(db);
+  await writeDb(db);
   res.json({ ok: true, deviceLock: db.settings.deviceLock, allowedDevices: db.settings.allowedDevices, pairingCode: db.settings.pairingCode });
 });
 
 app.get("/api/staff", requireAdmin, (req, res) => res.json(readDb().staff));
 
-app.post("/api/staff", requireAdmin, (req, res) => {
+app.post("/api/staff", requireAdmin, async (req, res) => {
   const db = readDb();
   const { name, designation, mobile, photo, descriptor } = req.body || {};
   if (!name || !Array.isArray(descriptor)) return res.status(400).json({ error: "Name and descriptor required" });
@@ -351,11 +353,11 @@ app.post("/api/staff", requireAdmin, (req, res) => {
     updatedAt: now
   };
   db.staff.push(record);
-  writeDb(db);
+  await writeDb(db);
   res.json({ ok: true, staff: record });
 });
 
-app.put("/api/staff/:id", requireAdmin, (req, res) => {
+app.put("/api/staff/:id", requireAdmin, async (req, res) => {
   const db = readDb();
   const idx = db.staff.findIndex(s => String(s.id) === String(req.params.id));
   if (idx === -1) return res.status(404).json({ error: "Not found" });
@@ -369,14 +371,14 @@ app.put("/api/staff/:id", requireAdmin, (req, res) => {
     active: req.body?.active !== undefined ? (req.body.active ? 1 : 0) : prev.active,
     updatedAt: new Date().toISOString()
   };
-  writeDb(db);
+  await writeDb(db);
   res.json({ ok: true, staff: db.staff[idx] });
 });
 
-app.delete("/api/staff/:id", requireAdmin, (req, res) => {
+app.delete("/api/staff/:id", requireAdmin, async (req, res) => {
   const db = readDb();
   db.staff = db.staff.filter(s => String(s.id) !== String(req.params.id));
-  writeDb(db);
+  await writeDb(db);
   res.json({ ok: true });
 });
 
@@ -408,14 +410,16 @@ app.get("/api/working-staff", checkDevice, (req, res) => {
   res.json(working);
 });
 
-app.post("/api/punch", checkDevice, (req, res) => {
+app.post("/api/punch", checkDevice, async (req, res) => {
   const db = readDb();
   const { staffId, name, photo } = req.body || {};
   if (!staffId) return res.status(400).json({ error: "staffId required" });
 
   const now = new Date();
   const ist = istParts(now);
-  const lastForToday = db.logs.find(l => String(l.staffId) === String(staffId) && l.date === ist.dateStr);
+  const lastForToday = db.logs
+    .filter(l => String(l.staffId) === String(staffId) && l.date === ist.dateStr)
+    .sort((a, b) => String(b.ts || "").localeCompare(String(a.ts || "")))[0];
 
   if (lastForToday && now.getTime() - new Date(lastForToday.ts).getTime() < 120000) {
     return res.json({ ok: true, skipped: true, type: lastForToday.type, time: lastForToday.time, status: "Already punched" });
@@ -434,11 +438,11 @@ app.post("/api/punch", checkDevice, (req, res) => {
     ts: now.toISOString()
   };
   db.logs.unshift(entry);
-  writeDb(db);
+  await writeDb(db);
   res.json({ ok: true, type, time: ist.timeStr, status: "Marked Attendance", log: entry });
 });
 
-app.post("/api/manual-punch", requireAdmin, (req, res) => {
+app.post("/api/manual-punch", requireAdmin, async (req, res) => {
   const db = readDb();
   const { staffId, date, status } = req.body || {};
   const staff = db.staff.find(s => String(s.id) === String(staffId));
@@ -453,7 +457,7 @@ app.post("/api/manual-punch", requireAdmin, (req, res) => {
   if (idx >= 0) db.manual[idx] = rec;
   else db.manual.push(rec);
 
-  writeDb(db);
+  await writeDb(db);
   res.json({ ok: true, record: rec });
 });
 
@@ -470,7 +474,7 @@ app.post("/api/logs/delete", requireAdmin, async (req, res) => {
   const beforeManual = db.manual.length;
 
   if (staffId && date) {
-    db.logs = db.logs.filter(l => !(String(l.staffId) === String(staffId) && getLogShiftDate(l) === String(date)));
+    db.logs = db.logs.filter(l => !(String(l.staffId) === String(staffId) && String(l.date) === String(date)));
     db.manual = db.manual.filter(m => !(String(m.staffId) === String(staffId) && String(m.date) === String(date)));
   } else if (id) {
     const rawId = String(id);
