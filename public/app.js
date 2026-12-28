@@ -683,9 +683,11 @@ async function reportMonth(value) {
 function showAttendance() {
   const r = reportData();
   const tr = (cells, tag) => `<tr style="display:table-row">${cells.map(v => `<${tag} style="display:table-cell;white-space:pre-line">${escHtml(v)}</${tag}>`).join("")}</tr>`;
-  document.getElementById("attBox").innerHTML = `<div class="table-wrap"><table style="display:table">
+  document.getElementById("attBox").innerHTML = `<h3 style="text-align:center">${escHtml(r.title)}</h3>
+    <div class="table-wrap"><table style="display:table">
     <thead style="display:table-header-group">${tr(r.head, "th")}</thead>
-    <tbody style="display:table-row-group">${r.rows.map(row => tr(row, "td")).join("")}</tbody></table></div>`;
+    <tbody style="display:table-row-group">${r.rows.map(row => tr(row, "td")).join("")}</tbody></table></div>
+    <div class="toolbar"><button onclick="exportExcel()">Attendance Excel</button><button class="secondary" onclick="exportPdf()">Attendance PDF</button></div>`;
 }
 
 function fileName(kind) {
