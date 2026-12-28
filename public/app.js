@@ -561,16 +561,15 @@ function salaryTable() {
 function showSalary() {
   const t = salaryTable();
   const money = v => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2 });
-  const cell = (v, style = "", tag = "td", span = 1) => `<${tag} colspan="${span}" style="display:table-cell;border:1px solid #000;padding:5px 8px;color:#000;white-space:pre-line;${style}">${escHtml(v)}</${tag}>`;
-  const row = (cells, bg = "#fff") => `<tr style="display:table-row;background:${bg}">${cells}</tr>`;
-  const val = (v, i) => cell(i >= 5 && i <= 10 ? money(v) : v, i >= 4 && i <= 10 ? "text-align:right" : "text-align:left");
-  document.getElementById("salaryBox").innerHTML = `<div class="table-wrap"><table style="display:table;border-collapse:collapse;text-shadow:none">
+  const cell = (v, tag = "td", span = 1, align = "left") => `<${tag} colspan="${span}" style="display:table-cell;white-space:pre-line;text-align:${align}">${escHtml(v)}</${tag}>`;
+  const row = cells => `<tr style="display:table-row">${cells}</tr>`;
+  const val = (v, i) => cell(i >= 5 && i <= 10 ? money(v) : v, "td", 1, i >= 4 && i <= 10 ? "right" : "left");
+  document.getElementById("salaryBox").innerHTML = `<h3 style="text-align:center">${escHtml(t.title)}</h3>
+    <div class="table-wrap"><table style="display:table">
+    <thead style="display:table-header-group">${row(SAL_HEAD.map(h => cell(h, "th")).join(""))}</thead>
     <tbody style="display:table-row-group">
-    ${row(cell(t.title, "text-align:center;font-size:18px;font-weight:700", "th", 12))}
-    ${row(SAL_HEAD.map(h => cell(h, "text-align:center", "th")).join(""), "#adb9ca")}
-    ${row(cell(" ", "", "td", 12), "#b4c0ac")}
     ${t.body.map(r => row(r.map(val).join(""))).join("")}
-    ${row(cell("Subtotal A", "text-align:right;font-weight:700", "td", 5) + t.total.slice(5).map((v, i) => val(v, i + 5)).join(""), "#b4c0ac")}
+    ${row(cell("Subtotal A", "th", 5, "right") + t.total.slice(5).map((v, i) => val(v, i + 5)).join(""))}
     </tbody></table></div>
     <div class="toolbar"><button onclick="exportSalary()">Salary Excel</button><button class="secondary" onclick="exportSalaryPdf()">Salary PDF</button></div>`;
 }
