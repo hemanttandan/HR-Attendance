@@ -98,6 +98,7 @@ body>*:not(#printArea){display:none!important}
           <input id="name" placeholder="Name">
           <input id="designation" placeholder="Designation (e.g. Accountant)">
           <input id="mobile" placeholder="Mobile">
+          <label>Duty Start <input id="dutyStart" type="time" min="07:00" max="23:00"></label>
           <select id="weekOff"><option value="">Weekly Off: None</option><option value="Sun">Weekly Off: Sun</option><option value="Mon">Weekly Off: Mon</option><option value="Tue">Weekly Off: Tue</option><option value="Wed">Weekly Off: Wed</option><option value="Thu">Weekly Off: Thu</option><option value="Fri">Weekly Off: Fri</option><option value="Sat">Weekly Off: Sat</option></select>
           <button class="secondary" onclick="toggleCam()">Camera On/Off</button>
           <button onclick="enroll()">Save Face & Staff</button>
@@ -118,6 +119,7 @@ body>*:not(#printArea){display:none!important}
 
       <div id="tab-logs" class="card" style="display:none">
         <h3>Punch Log</h3>
+        <div id="todayBox" style="font-weight:700;margin-bottom:12px"></div>
         <div class="toolbar">
           <input id="monthPicker" type="month" onchange="loadLogs()">
           <input id="dateFilter" type="date" onchange="loadLogs()">

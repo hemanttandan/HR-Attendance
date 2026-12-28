@@ -15,7 +15,30 @@ app.use(express.static(path.join(__dirname, "public")));
 let mongoClient = null;
 let stateCollection = null;
 let logCollection = null;
-const SHIFT_MS = 16 * 3600000; // IN ke itne ghante tak OUT usi shift ka
+const GRACE_MIN = 10; // late aur ghanton me itni chhoot
+
+// duty 7AM-11PM: aaj ka IN, ya raat 3 baje se pehle kal ka IN, abhi khula maana jayega
+function sameShift(l) {
+  const now = istParts();
+  if (l.date === now.dateStr) return true;
+  return now.timeStr < "03:00" && l.date === istParts(new Date(Date.now() - 86400000)).dateStr;
+}
+
+// har IN-OUT jodi ke minute jodo (break nahi ginta)
+function sessions(punches) {
+  let open = null, mins = 0;
+  const times = [];
+  for (const p of [...punches].sort((a, b) => String(a.ts).localeCompare(String(b.ts)))) {
+    if (p.type !== "OUT") { if (!open) open = p; }
+    else if (open) {
+      mins += Math.round((new Date(p.ts) - new Date(open.ts)) / 60000);
+      times.push(`${open.time}-${p.time}`);
+      open = null;
+    }
+  }
+  if (open) times.push(`${open.time}-`);
+  return { mins, times, inside: Boolean(open) };
+}
 let dbCache = null;
 let writeQueue = Promise.resolve();
 
@@ -216,6 +239,7 @@ function buildLogsPayload(db, month, filterDate = "") {
       });
     }
     const row = grouped.get(key);
+    (row.punches ||= []).push(l);
     if (l.type === "OUT") {
       if (!row.out_time || l.ts > row.out_ts) {
         row.out_time = l.time;
@@ -229,7 +253,17 @@ function buildLogsPayload(db, month, filterDate = "") {
     }
   }
 
-  for (const row of grouped.values()) row.status = calcStatus(row.in_time, row.out_time);
+  for (const row of grouped.values()) {
+    const x = sessions(row.punches);
+    delete row.punches;
+    const start = toMinutes(staffMap.get(String(row.staffId))?.dutyStart);
+    Object.assign(row, {
+      times: x.times, inside: x.inside,
+      hours: +(x.mins / 60).toFixed(1),
+      late: start !== null && toMinutes(row.in_time) !== null && toMinutes(row.in_time) > start + GRACE_MIN,
+      status: x.mins >= 480 - GRACE_MIN ? "Present" : x.mins >= 240 - GRACE_MIN ? "Half Day" : "Absent"
+    });
+  }
 
   const monthManual = db.manual.filter(x => String(x.date || "").startsWith(targetMonth));
   for (const mn of monthManual) {
@@ -257,7 +291,7 @@ function buildLogsPayload(db, month, filterDate = "") {
 
   const matrix = db.staff.map(s => {
     const cells = {};
-    let present = 0, halfDay = 0, absent = 0, weekOff = 0;
+    let present = 0, halfDay = 0, absent = 0, weekOff = 0, late = 0;
 
     for (const dObj of days) {
       const d = dObj.day;
@@ -271,7 +305,8 @@ function buildLogsPayload(db, month, filterDate = "") {
         absent += 1;
       } else {
         const st = r.status || "Absent";
-        cells[d] = { in_time: r.in_time || "-", out_time: r.out_time || "-", status: st };
+        cells[d] = { in_time: r.in_time || "-", out_time: r.out_time || "-", status: st, times: r.times || [], late: r.late, inside: r.inside };
+        if (r.late) late += 1;
         if (st === "Present") present += 1;
         else if (st === "Half Day") halfDay += 1;
         else if (st === "Week Off") weekOff += 1;
@@ -286,7 +321,8 @@ function buildLogsPayload(db, month, filterDate = "") {
       designation: s.designation || "-",
       cells,
       present, halfDay, absent, weekOff,
-      totalDays: totalPayableDays
+      totalDays: totalPayableDays,
+      late
     };
   });
 
@@ -370,7 +406,7 @@ app.get("/api/staff", requireAdmin, (req, res) => res.json(readDb().staff));
 
 app.post("/api/staff", requireAdmin, (req, res) => {
   const db = readDb();
-  const { name, designation, mobile, photo, descriptor, weekOff } = req.body || {};
+  const { name, designation, mobile, photo, descriptor, weekOff, dutyStart } = req.body || {};
   if (!name || !Array.isArray(descriptor)) return res.status(400).json({ error: "Name and descriptor required" });
   const now = new Date().toISOString();
   const record = {
@@ -379,6 +415,7 @@ app.post("/api/staff", requireAdmin, (req, res) => {
     designation: String(designation || "").trim(),
     mobile: String(mobile || "").trim(),
     weekOff: String(weekOff || ""),
+    dutyStart: String(dutyStart || ""),
     photo: photo || "",
     descriptor,
     active: 1,
@@ -401,6 +438,7 @@ app.put("/api/staff/:id", requireAdmin, (req, res) => {
     designation: req.body?.designation !== undefined ? String(req.body.designation).trim() : (prev.designation || ""),
     mobile: req.body?.mobile !== undefined ? String(req.body.mobile).trim() : prev.mobile,
     weekOff: req.body?.weekOff !== undefined ? String(req.body.weekOff) : (prev.weekOff || ""),
+    dutyStart: req.body?.dutyStart !== undefined ? String(req.body.dutyStart) : (prev.dutyStart || ""),
     photo: req.body?.photo ? req.body.photo : prev.photo,
     active: req.body?.active !== undefined ? (req.body.active ? 1 : 0) : prev.active,
     updatedAt: new Date().toISOString()
@@ -430,7 +468,7 @@ app.get("/api/working-staff", checkDevice, (req, res) => {
   const today = istParts().dateStr;
   const byStaff = new Map();
   for (const l of db.logs) {
-    if (l.date !== today && Date.now() - new Date(l.ts).getTime() > SHIFT_MS) continue;
+    if (!sameShift(l)) continue;
     const prev = byStaff.get(l.staffId);
     if (!prev || l.ts > prev.ts) byStaff.set(l.staffId, l);
   }
@@ -457,7 +495,7 @@ app.post("/api/punch", checkDevice, (req, res) => {
     return res.json({ ok: true, skipped: true, type: lastForToday.type, time: lastForToday.time, status: "Already punched" });
   }
 
-  const isOut = lastForToday?.type === "IN" && now.getTime() - new Date(lastForToday.ts).getTime() < SHIFT_MS;
+  const isOut = lastForToday?.type === "IN" && sameShift(lastForToday);
   const type = isOut ? "OUT" : "IN";
   const shiftDate = isOut ? lastForToday.date : ist.dateStr;
   const entry = {
