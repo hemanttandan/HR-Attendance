@@ -3,15 +3,11 @@ const ADMIN_PIN_KEY = "hr_admin_pin";
 
 let stream = null;
 let camOn = false;
-let camBusy = false;
 let modelsLoaded = false;
-let modelsLoading = null;
 let staffDescriptors = [];
 let adminPin = "";
 let punchBusy = false;
 let overlayTimer = null;
-let recognizeTimer = null;
-let workingStaffTimer = null;
 let currentLogsPayload = { month: "", days: [], rows: [], matrix: [] };
 let editingStaffId = null;
 
@@ -41,42 +37,23 @@ function escHtml(val) {
     .replace(/'/g, "&#39;");
 }
 
-function triggerDownload(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 async function loadModels() {
   if (modelsLoaded || typeof faceapi === "undefined") return;
-  if (modelsLoading) return modelsLoading;
-
-  modelsLoading = (async () => {
-    const urls = [
-      "https://justadudewhohacks.github.io/face-api.js/models",
-      "/models"
-    ];
-    for (const base of urls) {
-      try {
-        await Promise.all([
-          faceapi.nets.tinyFaceDetector.loadFromUri(base),
-          faceapi.nets.faceLandmark68Net.loadFromUri(base),
-          faceapi.nets.faceRecognitionNet.loadFromUri(base)
-        ]);
-        modelsLoaded = true;
-        return;
-      } catch (_) {}
-    }
-  })().finally(() => {
-    modelsLoading = null;
-  });
-
-  return modelsLoading;
+  const urls = [
+    "https://justadudewhohacks.github.io/face-api.js/models",
+    "/models"
+  ];
+  for (const base of urls) {
+    try {
+      await Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(base),
+        faceapi.nets.faceLandmark68Net.loadFromUri(base),
+        faceapi.nets.faceRecognitionNet.loadFromUri(base)
+      ]);
+      modelsLoaded = true;
+      return;
+    } catch (_) {}
+  }
 }
 
 function captureSnapshot(videoEl, size = 240) {
@@ -85,7 +62,6 @@ function captureSnapshot(videoEl, size = 240) {
   c.width = size;
   c.height = size;
   const ctx = c.getContext("2d");
-  if (!ctx) return "";
   ctx.translate(size, 0);
   ctx.scale(-1, 1);
   const vw = videoEl.videoWidth;
@@ -95,26 +71,17 @@ function captureSnapshot(videoEl, size = 240) {
   return c.toDataURL("image/jpeg", 0.72);
 }
 
-async function toggleCam(forceState = null) {
+async function toggleCam() {
   const video = document.getElementById("cam");
-  if (!video || camBusy) return;
-
-  const shouldStop = typeof forceState === "boolean" ? !forceState : camOn;
-  camBusy = true;
-
+  if (!video) return;
+  if (camOn) {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null;
+    video.srcObject = null;
+    camOn = false;
+    return;
+  }
   try {
-    if (shouldStop) {
-      if (stream) {
-        stream.getTracks().forEach(t => t.stop());
-      }
-      stream = null;
-      video.srcObject = null;
-      camOn = false;
-      return;
-    }
-
-    if (camOn && stream) return;
-
     stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
       audio: false
@@ -124,10 +91,7 @@ async function toggleCam(forceState = null) {
     camOn = true;
     await loadModels();
   } catch (err) {
-    camOn = false;
     alert("Camera error: " + (err?.message || err));
-  } finally {
-    camBusy = false;
   }
 }
 
@@ -135,12 +99,9 @@ function showPunchOverlay(person, type, time, shiftDate) {
   const overlay = document.getElementById("punchOverlay");
   const ring = document.getElementById("faceRing");
   if (!overlay) return;
-  const avatar = document.getElementById("overlayAvatar");
-  const nameEl = document.getElementById("overlayName");
-  const subEl = document.getElementById("overlaySub");
-  if (avatar) avatar.src = person.photo || "";
-  if (nameEl) nameEl.textContent = person.name || "";
-  if (subEl) subEl.textContent = `${type} • ${time}${shiftDate ? ` (Shift ${shiftDate})` : ""}`;
+  document.getElementById("overlayAvatar").src = person.photo || "";
+  document.getElementById("overlayName").textContent = person.name || "";
+  document.getElementById("overlaySub").textContent = `${type} • ${time}${shiftDate ? ` (Shift ${shiftDate})` : ""}`;
   overlay.classList.add("show");
   if (ring) ring.classList.add("matched");
   clearTimeout(overlayTimer);
@@ -159,7 +120,6 @@ async function loadWorkingStaff() {
       showPairBox();
       return;
     }
-    if (!res.ok) return;
     const list = await res.json();
     if (!Array.isArray(list) || !list.length) {
       el.innerHTML = `<div class="meta">Koi staff abhi IN nahi hai</div>`;
@@ -179,8 +139,6 @@ async function loadWorkingStaff() {
 }
 
 function showPairBox() {
-  clearTimeout(recognizeTimer);
-  clearInterval(workingStaffTimer);
   const pairBox = document.getElementById("pairBox");
   const punchApp = document.getElementById("punchApp");
   if (pairBox) pairBox.style.display = "block";
@@ -197,21 +155,17 @@ async function pairThisDevice() {
     if (msgEl) msgEl.textContent = "Pairing code daalo";
     return;
   }
-  try {
-    const res = await fetch("/api/device-pair", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pairingCode, deviceId: getDeviceId(), label })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      if (msgEl) msgEl.textContent = data.error || "Pairing failed";
-      return;
-    }
-    location.reload();
-  } catch (_) {
-    if (msgEl) msgEl.textContent = "Network error while pairing";
+  const res = await fetch("/api/device-pair", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pairingCode, deviceId: getDeviceId(), label })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (msgEl) msgEl.textContent = data.error || "Pairing failed";
+    return;
   }
+  location.reload();
 }
 
 function euclidean(a, b) {
@@ -224,21 +178,17 @@ function euclidean(a, b) {
 }
 
 async function recognizeLoop() {
-  clearTimeout(recognizeTimer);
   const video = document.getElementById("cam");
-
   if (video && camOn && modelsLoaded && staffDescriptors.length && !punchBusy && video.readyState >= 2) {
     try {
       const det = await faceapi
         .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ scoreThreshold: 0.5 }))
         .withFaceLandmarks()
         .withFaceDescriptor();
-
       if (det && det.descriptor) {
         let best = null;
         let bestDist = 0.52;
         for (const s of staffDescriptors) {
-          if (!Array.isArray(s.descriptor) || s.descriptor.length !== det.descriptor.length) continue;
           const dist = euclidean(det.descriptor, s.descriptor);
           if (dist < bestDist) {
             bestDist = dist;
@@ -254,10 +204,6 @@ async function recognizeLoop() {
             body: JSON.stringify({ staffId: best.id, name: best.name, photo })
           });
           const data = await res.json().catch(() => ({}));
-          if (res.status === 403) {
-            showPairBox();
-            return;
-          }
           if (res.ok && !data.skipped) {
             showPunchOverlay(best, data.type || "IN", data.time || "", data.shiftDate || "");
             await loadWorkingStaff();
@@ -267,29 +213,22 @@ async function recognizeLoop() {
       }
     } catch (_) {}
   }
-
-  recognizeTimer = setTimeout(recognizeLoop, 900);
+  setTimeout(recognizeLoop, 900);
 }
 
 async function initPunchPage() {
   if (!document.getElementById("punchApp")) return;
-  try {
-    const check = await fetch("/api/device-check", { headers: deviceHeaders() });
-    if (check.status === 403) {
-      showPairBox();
-      return;
-    }
-    const descRes = await fetch("/api/staff-descriptors", { headers: deviceHeaders() });
-    if (descRes.ok) {
-      const parsed = await descRes.json();
-      staffDescriptors = Array.isArray(parsed) ? parsed : [];
-    }
-    await loadWorkingStaff();
-    clearInterval(workingStaffTimer);
-    workingStaffTimer = setInterval(loadWorkingStaff, 15000);
-    await toggleCam(true);
-    recognizeLoop();
-  } catch (_) {}
+  const check = await fetch("/api/device-check", { headers: deviceHeaders() });
+  if (check.status === 403) {
+    showPairBox();
+    return;
+  }
+  const descRes = await fetch("/api/staff-descriptors", { headers: deviceHeaders() });
+  if (descRes.ok) staffDescriptors = await descRes.json();
+  await loadWorkingStaff();
+  setInterval(loadWorkingStaff, 15000);
+  await toggleCam();
+  recognizeLoop();
 }
 
 // ---------------- ADMIN PANEL ----------------
@@ -312,26 +251,19 @@ async function unlock() {
   const pinInput = document.getElementById("pin");
   const candidate = (pinInput?.value || "").trim();
   if (!candidate) return;
-
   const res = await fetch("/api/admin/verify", {
     method: "POST",
     headers: { "x-admin-pin": candidate }
   });
   if (!res.ok) {
-    sessionStorage.removeItem(ADMIN_PIN_KEY);
     alert("Invalid Admin PIN");
     return;
   }
-
   adminPin = candidate;
   sessionStorage.setItem(ADMIN_PIN_KEY, adminPin);
-
-  const lockBox = document.getElementById("lockBox");
-  const appShell = document.getElementById("appShell");
-  const logoutBtn = document.getElementById("logoutBtn");
-  if (lockBox) lockBox.style.display = "none";
-  if (appShell) appShell.style.display = "flex";
-  if (logoutBtn) logoutBtn.style.display = "inline-block";
+  document.getElementById("lockBox").style.display = "none";
+  document.getElementById("appShell").style.display = "flex";
+  document.getElementById("logoutBtn").style.display = "inline-block";
 
   const now = new Date();
   const istMonth = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit" }).format(now);
@@ -351,29 +283,20 @@ function logout() {
 }
 
 async function enroll() {
-  const nameEl = document.getElementById("name");
-  const desigEl = document.getElementById("designation");
-  const mobileEl = document.getElementById("mobile");
+  const name = document.getElementById("name").value.trim();
+  const designation = document.getElementById("designation").value.trim();
+  const mobile = document.getElementById("mobile").value.trim();
   const statusEl = document.getElementById("enrollStatus");
   const video = document.getElementById("cam");
 
-  const name = (nameEl?.value || "").trim();
-  const designation = (desigEl?.value || "").trim();
-  const mobile = (mobileEl?.value || "").trim();
-
   if (!name) return alert("Name daalo");
-  if (!camOn) await toggleCam(true);
+  if (!camOn) await toggleCam();
   if (!modelsLoaded) await loadModels();
-  if (!video || typeof faceapi === "undefined") {
-    if (statusEl) statusEl.textContent = "Camera ya face model ready nahi hai.";
-    return;
-  }
 
   const det = await faceapi
     .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ scoreThreshold: 0.5 }))
     .withFaceLandmarks()
     .withFaceDescriptor();
-
   if (!det || !det.descriptor) {
     if (statusEl) statusEl.textContent = "Face clear nahi dikh raha, dobara try karo.";
     return;
@@ -393,9 +316,9 @@ async function enroll() {
   if (!res.ok) return alert(data.error || "Save failed");
 
   editingStaffId = null;
-  if (nameEl) nameEl.value = "";
-  if (desigEl) desigEl.value = "";
-  if (mobileEl) mobileEl.value = "";
+  document.getElementById("name").value = "";
+  document.getElementById("designation").value = "";
+  document.getElementById("mobile").value = "";
   if (statusEl) statusEl.textContent = data.duplicate ? "Duplicate skipped (already saved)" : "Saved successfully";
   await loadStaff();
 }
@@ -406,18 +329,16 @@ async function loadStaff() {
   const res = await fetch("/api/staff", { headers: adminHeaders() });
   if (!res.ok) return;
   const list = await res.json();
-  if (!Array.isArray(list)) return;
-
   body.innerHTML = list.map(s => `
     <tr>
-      <td data-label="Photo"><img class="thumb" src="${escHtml(s.photo || "")}" alt=""></td>
-      <td data-label="Name">${escHtml(s.name)}</td>
-      <td data-label="Designation">${escHtml(s.designation || "-")}</td>
-      <td data-label="Mobile">${escHtml(s.mobile || "-")}</td>
-      <td data-label="Status">${s.active === 0 ? "Inactive" : "Active"}</td>
-      <td data-label="Action">
-        <button type="button" class="secondary" onclick='editStaff(${JSON.stringify(s.id)}, ${JSON.stringify(s.name)}, ${JSON.stringify(s.designation || "")}, ${JSON.stringify(s.mobile || "")})'>Edit</button>
-        <button type="button" class="danger" onclick='deleteStaff(${JSON.stringify(s.id)})'>Delete</button>
+      <td><img class="thumb" src="${escHtml(s.photo || "")}" alt=""></td>
+      <td>${escHtml(s.name)}</td>
+      <td>${escHtml(s.designation || "-")}</td>
+      <td>${escHtml(s.mobile || "-")}</td>
+      <td>${s.active === 0 ? "Inactive" : "Active"}</td>
+      <td>
+        <button class="secondary" onclick='editStaff(${JSON.stringify(s.id)}, ${JSON.stringify(s.name)}, ${JSON.stringify(s.designation || "")}, ${JSON.stringify(s.mobile || "")})'>Edit</button>
+        <button class="danger" onclick='deleteStaff(${JSON.stringify(s.id)})'>Delete</button>
       </td>
     </tr>
   `).join("");
@@ -425,15 +346,11 @@ async function loadStaff() {
 
 function editStaff(id, name, designation, mobile) {
   editingStaffId = id;
-  const nameEl = document.getElementById("name");
-  const desigEl = document.getElementById("designation");
-  const mobileEl = document.getElementById("mobile");
-  const statusEl = document.getElementById("enrollStatus");
-  if (nameEl) nameEl.value = name || "";
-  if (desigEl) desigEl.value = designation || "";
-  if (mobileEl) mobileEl.value = mobile || "";
+  document.getElementById("name").value = name;
+  document.getElementById("designation").value = designation;
+  document.getElementById("mobile").value = mobile;
   showTab("add");
-  if (statusEl) statusEl.textContent = `Editing ${name} — face capture karke Save karo.`;
+  document.getElementById("enrollStatus").textContent = `Editing ${name} — face capture karke Save karo.`;
 }
 
 async function deleteStaff(id) {
@@ -442,10 +359,7 @@ async function deleteStaff(id) {
     method: "DELETE",
     headers: adminHeaders()
   });
-  if (res.ok) {
-    if (editingStaffId === id) editingStaffId = null;
-    await loadStaff();
-  }
+  if (res.ok) await loadStaff();
 }
 
 async function loadManualStaffOptions() {
@@ -454,15 +368,13 @@ async function loadManualStaffOptions() {
   const res = await fetch("/api/staff", { headers: adminHeaders() });
   if (!res.ok) return;
   const list = await res.json();
-  if (!Array.isArray(list)) return;
   sel.innerHTML = list.map(s => `<option value="${escHtml(s.id)}">${escHtml(s.name)}</option>`).join("");
 }
 
 async function manualPunch() {
-  const staffId = document.getElementById("manualStaff")?.value;
-  const date = document.getElementById("manualDate")?.value;
-  const status = document.getElementById("manualStatus")?.value;
-  if (!staffId || !date || !status) return;
+  const staffId = document.getElementById("manualStaff").value;
+  const date = document.getElementById("manualDate").value;
+  const status = document.getElementById("manualStatus").value;
   const res = await fetch("/api/manual-punch", {
     method: "POST",
     headers: adminHeaders({ "Content-Type": "application/json" }),
@@ -480,8 +392,8 @@ async function loadLogs() {
   const res = await fetch(`/api/logs?${q}`, { headers: adminHeaders() });
   if (!res.ok) return;
   const payload = await res.json();
-  currentLogsPayload = payload || { month: "", days: [], rows: [], matrix: [] };
-  const rows = Array.isArray(currentLogsPayload.rows) ? currentLogsPayload.rows : [];
+  currentLogsPayload = payload;
+  const rows = Array.isArray(payload.rows) ? payload.rows : [];
 
   if (!rows.length) {
     body.innerHTML = `<tr><td colspan="7">No punch logs found</td></tr>`;
@@ -490,14 +402,14 @@ async function loadLogs() {
 
   body.innerHTML = rows.map(r => `
     <tr>
-      <td data-label="IN Photo">${r.in_photo ? `<img class="thumb" src="${escHtml(r.in_photo)}" alt="">` : "-"}</td>
-      <td data-label="OUT Photo">${r.out_photo ? `<img class="thumb" src="${escHtml(r.out_photo)}" alt="">` : "-"}</td>
-      <td data-label="Staff">${escHtml(r.name)}<br><small style="color:var(--mute)">${escHtml(r.date || "")}</small></td>
-      <td data-label="IN">${escHtml(r.in_time || "-")}</td>
-      <td data-label="OUT">${escHtml(r.out_time || "-")}</td>
-      <td data-label="Status">${escHtml(r.status || "Absent")}</td>
-      <td data-label="Action">
-        <button type="button" class="danger" onclick='deleteLogRow(${JSON.stringify(r.staffId)}, ${JSON.stringify(r.date)}, ${JSON.stringify(r.id || "")})'>Delete</button>
+      <td>${r.in_photo ? `<img class="thumb" src="${escHtml(r.in_photo)}" alt="">` : "-"}</td>
+      <td>${r.out_photo ? `<img class="thumb" src="${escHtml(r.out_photo)}" alt="">` : "-"}</td>
+      <td>${escHtml(r.name)}<br><small style="color:var(--mute)">${escHtml(r.date || "")}</small></td>
+      <td>${escHtml(r.in_time || "-")}</td>
+      <td>${escHtml(r.out_time || "-")}</td>
+      <td>${escHtml(r.status || "Absent")}</td>
+      <td>
+        <button class="danger" onclick='deleteLogRow(${JSON.stringify(r.staffId)}, ${JSON.stringify(r.date)}, ${JSON.stringify(r.id || "")})'>Delete</button>
       </td>
     </tr>
   `).join("");
@@ -526,30 +438,16 @@ async function deleteLogRow(staffId, date, rowId) {
   }
 }
 
-function csvCell(val) {
-  return `"${String(val ?? "").replace(/"/g, '""')}"`;
-}
-
 function exportExcel() {
   const matrix = currentLogsPayload.matrix || [];
   const days = currentLogsPayload.days || [];
-  const headers = [
-    "Name",
-    "Designation",
-    ...days.map(d => d.day),
-    "Present",
-    "Half Day",
-    "Week Off",
-    "Absent",
-    "Total Payable Days"
-  ];
-  const lines = [headers.map(csvCell).join(",")];
-
+  const headers = ["Name", "Designation", ...days.map(d => d.day), "Present", "Half Day", "Week Off", "Absent", "Total Payable Days"];
+  const lines = [headers.join(",")];
   for (const m of matrix) {
-    const cells = days.map(d => csvCell(m.cells?.[d.day]?.status || "Absent"));
+    const cells = days.map(d => `"${(m.cells?.[d.day]?.status || "Absent").replace(/"/g, '""')}"`);
     lines.push([
-      csvCell(m.name || ""),
-      csvCell(m.designation || ""),
+      `"${String(m.name || "").replace(/"/g, '""')}"`,
+      `"${String(m.designation || "").replace(/"/g, '""')}"`,
       ...cells,
       m.present ?? 0,
       m.halfDay ?? 0,
@@ -558,9 +456,11 @@ function exportExcel() {
       m.totalDays ?? 0
     ].join(","));
   }
-
-  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-  triggerDownload(blob, `attendance_${currentLogsPayload.month || "report"}.csv`);
+  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `attendance_${currentLogsPayload.month || "report"}.csv`;
+  a.click();
 }
 
 function exportPdf() {
@@ -574,14 +474,12 @@ async function loadDeviceLock() {
   if (!res.ok) return;
   const data = await res.json();
   const devs = Array.isArray(data.allowedDevices) ? data.allowedDevices : [];
-  const nextLock = !data.deviceLock;
-
   wrap.innerHTML = `
     <div class="toolbar">
       <span class="code-pill">Code: ${escHtml(data.pairingCode || "")}</span>
-      <button type="button" onclick="toggleDeviceLock(${nextLock})">${data.deviceLock ? "Disable Lock" : "Enable Lock"}</button>
-      <button type="button" class="secondary" onclick="rotatePairingCode()">Rotate Code</button>
-      <button type="button" onclick="pairCurrentAdminDevice()">Pair This Browser</button>
+      <button onclick="toggleDeviceLock(${!data.deviceLock})">${data.deviceLock ? "Disable Lock" : "Enable Lock"}</button>
+      <button class="secondary" onclick="rotatePairingCode()">Rotate Code</button>
+      <button onclick="pairCurrentAdminDevice()">Pair This Browser</button>
     </div>
     <div class="table-wrap">
       <table>
@@ -591,11 +489,11 @@ async function loadDeviceLock() {
             const obj = typeof d === "string" ? { id: d, label: "Device" } : d;
             return `
               <tr>
-                <td data-label="Label">${escHtml(obj.label || "Device")}</td>
-                <td data-label="Device ID">${escHtml(obj.id)}</td>
-                <td data-label="Paired At">${escHtml(obj.pairedAt ? new Date(obj.pairedAt).toLocaleString("en-IN") : "-")}</td>
-                <td data-label="Last Seen">${escHtml(obj.lastSeenAt ? new Date(obj.lastSeenAt).toLocaleString("en-IN") : "-")}</td>
-                <td data-label="Action"><button type="button" class="danger" onclick='revokeDevice(${JSON.stringify(obj.id)})'>Revoke</button></td>
+                <td>${escHtml(obj.label || "Device")}</td>
+                <td>${escHtml(obj.id)}</td>
+                <td>${escHtml(obj.pairedAt ? new Date(obj.pairedAt).toLocaleString("en-IN") : "-")}</td>
+                <td>${escHtml(obj.lastSeenAt ? new Date(obj.lastSeenAt).toLocaleString("en-IN") : "-")}</td>
+                <td><button class="danger" onclick='revokeDevice(${JSON.stringify(obj.id)})'>Revoke</button></td>
               </tr>
             `;
           }).join("")}
@@ -609,7 +507,7 @@ async function toggleDeviceLock(nextState) {
   await fetch("/api/device-lock", {
     method: "POST",
     headers: adminHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ deviceLock: Boolean(nextState) })
+    body: JSON.stringify({ deviceLock: nextState })
   });
   await loadDeviceLock();
 }
@@ -642,8 +540,8 @@ async function revokeDevice(deviceId) {
 }
 
 async function changeAdminPin() {
-  const currentPin = document.getElementById("currentAdminPin")?.value || "";
-  const newPin = document.getElementById("newAdminPin")?.value || "";
+  const currentPin = document.getElementById("currentAdminPin").value;
+  const newPin = document.getElementById("newAdminPin").value;
   const msg = document.getElementById("pinChangeMsg");
   const res = await fetch("/api/admin/change-pin", {
     method: "POST",
@@ -664,7 +562,10 @@ async function downloadBackup() {
   const res = await fetch("/api/backup", { headers: adminHeaders() });
   if (!res.ok) return alert("Backup failed");
   const blob = await res.blob();
-  triggerDownload(blob, `attendance_backup_${new Date().toISOString().slice(0, 10)}.json`);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `attendance_backup_${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
 }
 
 function uploadBackup() {
