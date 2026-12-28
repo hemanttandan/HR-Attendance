@@ -421,6 +421,7 @@ app.post("/api/staff", requireAdmin, (req, res) => {
     dutyStart: String(dutyStart || ""),
     photo: photo || "",
     descriptor,
+    ...payFields(req.body),
     active: 1,
     createdAt: now,
     updatedAt: now
@@ -429,6 +430,14 @@ app.post("/api/staff", requireAdmin, (req, res) => {
   writeDb(db);
   res.json({ ok: true, staff: record });
 });
+
+function payFields(body = {}) {
+  const out = {};
+  for (const k of ["basic", "allowance"]) if (body[k] !== undefined) out[k] = Math.max(0, Number(body[k]) || 0);
+  for (const k of ["uan", "ip"]) if (body[k] !== undefined) out[k] = String(body[k]).trim();
+  for (const k of ["pf", "esic"]) if (body[k] !== undefined) out[k] = Boolean(body[k]);
+  return out;
+}
 
 app.put("/api/staff/:id", requireAdmin, (req, res) => {
   const db = readDb();
@@ -443,9 +452,7 @@ app.put("/api/staff/:id", requireAdmin, (req, res) => {
     weekOff: req.body?.weekOff !== undefined ? String(req.body.weekOff) : (prev.weekOff || ""),
     dutyStart: req.body?.dutyStart !== undefined ? String(req.body.dutyStart) : (prev.dutyStart || ""),
     salary: req.body?.salary !== undefined ? Math.max(0, Number(req.body.salary) || 0) : (prev.salary || 0),
-    ...Object.fromEntries(["basic", "allowance"].filter(k => req.body?.[k] !== undefined).map(k => [k, Math.max(0, Number(req.body[k]) || 0)])),
-    ...Object.fromEntries(["uan", "ip"].filter(k => req.body?.[k] !== undefined).map(k => [k, String(req.body[k]).trim()])),
-    ...Object.fromEntries(["pf", "esic"].filter(k => req.body?.[k] !== undefined).map(k => [k, Boolean(req.body[k])])),
+    ...payFields(req.body),
     photo: req.body?.photo ? req.body.photo : prev.photo,
     active: req.body?.active !== undefined ? (req.body.active ? 1 : 0) : prev.active,
     updatedAt: new Date().toISOString()
@@ -498,7 +505,7 @@ app.post("/api/punch", checkDevice, (req, res) => {
   const ist = istParts(now);
   const lastForToday = db.logs.find(l => String(l.staffId) === String(staffId));
 
-  if (lastForToday && now.getTime() - new Date(lastForToday.ts).getTime() < 120000) {
+  if (lastForToday && now.getTime() - new Date(lastForToday.ts).getTime() < 60000) {
     return res.json({ ok: true, skipped: true, type: lastForToday.type, time: lastForToday.time, status: "Already punched" });
   }
 

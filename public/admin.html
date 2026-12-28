@@ -75,6 +75,8 @@ body>*:not(#printArea){display:none!important}
 #printArea .sal td.l{text-align:left}#printArea .sal td.r{text-align:right}
 #printArea .sal .band,#printArea .sal .sub td{background:#b4c0ac;font-weight:700}
 }
+.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;align-items:center}
+@media print{.form-grid{display:none}}
 </style>
 </head>
 <body>
@@ -90,21 +92,29 @@ body>*:not(#printArea){display:none!important}
 
   <div id="appShell">
     <aside>
-      <button id="nav-add" class="active" onclick="showTab('add')">Add Staff</button>
-      <button id="nav-dir" onclick="showTab('dir')">Staff Directory</button>
-      <button id="nav-logs" onclick="showTab('logs')">Punch Log</button>
-      <button id="nav-device" onclick="showTab('device')">Device Lock</button>
+      <button id="nav-add" class="active" onclick="showTab('add')">➕ Add Staff</button>
+      <button id="nav-dir" onclick="showTab('dir')">👥 Staff Directory</button>
+      <button id="nav-logs" onclick="showTab('logs')">🕒 Punch Log</button>
+      <button id="nav-report" onclick="showTab('report')">📊 Reports</button>
+      <button id="nav-device" onclick="showTab('device')">🔒 Device Lock</button>
     </aside>
 
     <main>
       <div id="tab-add" class="card">
-        <h3>Add Staff</h3>
-        <div class="toolbar">
-          <input id="name" placeholder="Name">
-          <input id="designation" placeholder="Designation (e.g. Accountant)">
-          <input id="mobile" placeholder="Mobile">
+        <h3>📝 Add Staff</h3>
+        <div class="toolbar form-grid">
+          <input id="name" placeholder="👤 Name">
+          <input id="designation" placeholder="💼 Designation">
+          <input id="mobile" placeholder="📱 Mobile">
           <label>Duty Start <input id="dutyStart" type="time" min="07:00" max="23:00"></label>
           <select id="weekOff"><option value="">Weekly Off: None</option><option value="Sun">Weekly Off: Sun</option><option value="Mon">Weekly Off: Mon</option><option value="Tue">Weekly Off: Tue</option><option value="Wed">Weekly Off: Wed</option><option value="Thu">Weekly Off: Thu</option><option value="Fri">Weekly Off: Fri</option><option value="Sat">Weekly Off: Sat</option></select>
+          <input id="basic" type="number" min="0" placeholder="💰 Basic+DA (monthly)">
+          <input id="allowance" type="number" min="0" placeholder="➕ Allowance (monthly)">
+          <input id="uan" placeholder="🆔 UAN">
+          <input id="ip" placeholder="🏥 IP Number">
+          <label><input id="pf" type="checkbox"> PF On</label>
+          <label><input id="esic" type="checkbox"> ESIC On</label>
+          <button class="secondary" onclick="saveDetails()">💾 Sirf Details Save</button>
           <button class="secondary" onclick="toggleCam()">Camera On/Off</button>
           <button onclick="enroll()">Save Face & Staff</button>
         </div>
@@ -113,7 +123,7 @@ body>*:not(#printArea){display:none!important}
       </div>
 
       <div id="tab-dir" class="card" style="display:none">
-        <h3>Staff Directory</h3>
+        <h3>👥 Staff Directory</h3>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Photo</th><th>Name</th><th>Designation</th><th>Mobile</th><th>Status</th><th>Action</th></tr></thead>
@@ -123,22 +133,12 @@ body>*:not(#printArea){display:none!important}
       </div>
 
       <div id="tab-logs" class="card" style="display:none">
-        <h3>Punch Log</h3>
+        <h3>🕒 Punch Log</h3>
         <div id="todayBox" style="font-weight:700;margin-bottom:12px"></div>
         <div class="toolbar">
           <input id="monthPicker" type="month" onchange="loadLogs()">
           <input id="dateFilter" type="date" onchange="loadLogs()">
-          <button onclick="exportExcel()">Export Excel</button>
-          <button class="secondary" onclick="exportPdf()">Export PDF</button>
         </div>
-        <div class="toolbar">
-          <select id="salaryBase" onchange="if (document.getElementById('salaryBox').innerHTML) showSalary()">
-            <option value="month">Per day = Salary ÷ mahine ke din</option>
-            <option value="30">Per day = Salary ÷ 30</option>
-          </select>
-          <button onclick="showSalary()">Salary Sheet</button>
-        </div>
-        <div id="salaryBox"></div>
         <div class="toolbar">
           <select id="manualStaff"></select>
           <input id="manualDate" type="date">
@@ -156,6 +156,22 @@ body>*:not(#printArea){display:none!important}
             <tbody id="logsBody"></tbody>
           </table>
         </div>
+      </div>
+
+      <div id="tab-report" class="card" style="display:none">
+        <h3>📊 Reports</h3>
+        <div class="toolbar"><input id="reportMonth" type="month" onchange="reportMonth(this.value)"></div>
+        <h3>🗓️ Attendance Sheet</h3>
+        <div class="toolbar">
+          <button onclick="showAttendance()">View</button>
+          <button onclick="exportExcel()">Export Excel</button>
+          <button class="secondary" onclick="exportPdf()">Export PDF</button>
+        </div>
+        <div id="attBox"></div>
+        <hr>
+        <h3>💰 Salary Sheet</h3>
+        <div class="toolbar"><button onclick="showSalary()">View</button></div>
+        <div id="salaryBox"></div>
       </div>
 
       <div id="tab-device" class="card" style="display:none">

@@ -116,7 +116,7 @@ function showPunchOverlay(person, type, time, shiftDate) {
   document.getElementById("overlayName").textContent = person.name || "";
   document.getElementById("overlaySub").textContent = `${type} • ${time}${shiftDate ? ` (Shift ${shiftDate})` : ""}`;
   overlay.classList.add("show");
-  if (window.speechSynthesis) speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(`${person.name}, ${type} ho gaya`), { lang: "hi-IN" }));
+  playTune(type);
   if (ring) ring.classList.add("matched");
   clearTimeout(overlayTimer);
   overlayTimer = setTimeout(() => {
@@ -275,7 +275,7 @@ async function initPunchPage() {
 
 // ---------------- ADMIN PANEL ----------------
 function showTab(tab) {
-  for (const t of ["add", "dir", "logs", "device"]) {
+  for (const t of ["add", "dir", "logs", "report", "device"]) {
     const pane = document.getElementById("tab-" + t);
     const nav = document.getElementById("nav-" + t);
     if (pane) pane.style.display = t === tab ? "block" : "none";
@@ -285,6 +285,11 @@ function showTab(tab) {
   if (tab === "logs") {
     loadManualStaffOptions();
     loadLogs();
+  }
+  if (tab === "report") {
+    const m = document.getElementById("reportMonth");
+    m.value = document.getElementById("monthPicker").value || new Date().toISOString().slice(0, 7);
+    reportMonth(m.value);
   }
   if (tab === "device") { loadDeviceLock(); holidays(); }
 }
@@ -321,7 +326,7 @@ async function unlock() {
 function logout() {
   adminPin = "";
   sessionStorage.removeItem(ADMIN_PIN_KEY);
-  location.reload();
+  location.href = "/"; // face punch screen par wapas
 }
 
 async function enroll() {
@@ -352,12 +357,13 @@ async function enroll() {
   const res = await fetch(url, {
     method,
     headers: adminHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ name, designation, mobile, photo, descriptor, active: 1, weekOff: document.getElementById("weekOff").value, dutyStart: document.getElementById("dutyStart").value })
+    body: JSON.stringify({ name, designation, mobile, photo, descriptor, active: 1, ...payForm(), weekOff: document.getElementById("weekOff").value, dutyStart: document.getElementById("dutyStart").value })
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return alert(data.error || "Save failed");
 
   editingStaffId = null;
+  fillPay({});
   document.getElementById("name").value = "";
   document.getElementById("designation").value = "";
   document.getElementById("mobile").value = "";
@@ -389,6 +395,7 @@ async function loadStaff() {
 
 function editStaff(id, name, designation, mobile) {
   editingStaffId = id;
+  fillPay(staffList.find(s => s.id === id) || {});
   document.getElementById("dutyStart").value = staffList.find(s => s.id === id)?.dutyStart || "";
   document.getElementById("weekOff").value = staffList.find(s => s.id === id)?.weekOff || "";
   document.getElementById("name").value = name;
@@ -439,6 +446,7 @@ async function loadLogs() {
   const payload = await res.json();
   currentLogsPayload = payload;
   if (document.getElementById("salaryBox")?.innerHTML) showSalary();
+  if (document.getElementById("attBox")?.innerHTML) showAttendance();
   const rows = Array.isArray(payload.rows) ? payload.rows : [];
   showToday(payload);
 
@@ -516,8 +524,7 @@ function showToday(payload) {
 const SAL_HEAD = ["Sr", "Employee Name", "UAN", "IP Number", "Days", "Basic+DA", "Allowance", "Total Earned", "PF E'e\n@12%", "ESIC E'e\n@0.75%", "Net Payable", "Remarks"];
 
 function salaryRows() {
-  const by = document.getElementById("salaryBase").value;
-  const base = by === "30" ? 30 : (currentLogsPayload.days || []).length;
+  const base = (currentLogsPayload.days || []).length; // mahine ke din
   return (currentLogsPayload.matrix || []).map(m => {
     const f = base ? Math.min(1, m.totalDays / base) : 0;
     const split = m.pf || m.esic; // PF/ESIC band ho to poora paisa Basic me
@@ -607,6 +614,71 @@ function exportSalaryPdf() {
     <tbody><tr><td class="band" colspan="12">&nbsp;</td></tr>${t.body.map(r => `<tr>${r.map(td).join("")}</tr>`).join("")}
     <tr class="sub"><td class="r" colspan="5">Subtotal A</td>${t.total.slice(5).map((v, i) => td(v, i + 5)).join("")}</tr></tbody></table>`;
   window.print();
+}
+
+// punch tune: IN upar chadhti, OUT neeche utarti
+let audioCtx = null;
+document.addEventListener("pointerdown", () => { audioCtx ||= new AudioContext(); audioCtx.resume(); });
+function playTune(type) {
+  audioCtx ||= new AudioContext();
+  audioCtx.resume();
+  const notes = type === "OUT" ? [1047, 784, 523] : [523, 784, 1047, 1319];
+  notes.forEach((freq, i) => {
+    const t = audioCtx.currentTime + i * 0.11;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "triangle";
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.4, t + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + 0.5);
+  });
+}
+
+const PAY_TEXT = ["uan", "ip", "basic", "allowance"];
+function payForm() {
+  return {
+    ...Object.fromEntries(PAY_TEXT.map(k => [k, document.getElementById(k).value])),
+    pf: document.getElementById("pf").checked,
+    esic: document.getElementById("esic").checked
+  };
+}
+function fillPay(s) {
+  PAY_TEXT.forEach(k => { document.getElementById(k).value = s[k] || (k === "basic" && s.salary) || ""; });
+  document.getElementById("pf").checked = Boolean(s.pf);
+  document.getElementById("esic").checked = Boolean(s.esic);
+}
+
+async function saveDetails() {
+  if (!editingStaffId) return alert("Pehle Staff Directory me Edit dabao");
+  const val = id => document.getElementById(id).value;
+  const res = await fetch(`/api/staff/${encodeURIComponent(editingStaffId)}`, {
+    method: "PUT",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ name: val("name"), designation: val("designation"), mobile: val("mobile"), weekOff: val("weekOff"), dutyStart: val("dutyStart"), ...payForm() })
+  });
+  if (!res.ok) return alert("Save failed");
+  editingStaffId = null;
+  ["name", "designation", "mobile"].forEach(id => { document.getElementById(id).value = ""; });
+  fillPay({});
+  document.getElementById("enrollStatus").textContent = "Details saved";
+}
+
+async function reportMonth(value) {
+  document.getElementById("monthPicker").value = value;
+  document.getElementById("dateFilter").value = "";
+  await loadLogs();
+}
+
+function showAttendance() {
+  const r = reportData();
+  const tr = (cells, tag) => `<tr style="display:table-row">${cells.map(v => `<${tag} style="display:table-cell;white-space:pre-line">${escHtml(v)}</${tag}>`).join("")}</tr>`;
+  document.getElementById("attBox").innerHTML = `<div class="table-wrap"><table style="display:table">
+    <thead style="display:table-header-group">${tr(r.head, "th")}</thead>
+    <tbody style="display:table-row-group">${r.rows.map(row => tr(row, "td")).join("")}</tbody></table></div>`;
 }
 
 function loadExcelLib() {
