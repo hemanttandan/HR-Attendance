@@ -69,6 +69,11 @@ body>*:not(#printArea){display:none!important}
 #printArea th,#printArea td.day{text-align:center;vertical-align:middle}
 #printArea td:nth-child(-n+2){text-align:left}
 #printArea .title{background:#a6a6a6;font-size:13px;padding:5px}
+#printArea .sal th,#printArea .sal td{font-size:9px;padding:4px 3px;vertical-align:middle}
+#printArea .sal .title{background:#fff;font-size:14px}
+#printArea .sal .h{background:#adb9ca}
+#printArea .sal td.l{text-align:left}#printArea .sal td.r{text-align:right}
+#printArea .sal .band,#printArea .sal .sub td{background:#b4c0ac;font-weight:700}
 }
 </style>
 </head>
@@ -126,6 +131,14 @@ body>*:not(#printArea){display:none!important}
           <button onclick="exportExcel()">Export Excel</button>
           <button class="secondary" onclick="exportPdf()">Export PDF</button>
         </div>
+        <div class="toolbar">
+          <select id="salaryBase" onchange="if (document.getElementById('salaryBox').innerHTML) showSalary()">
+            <option value="month">Per day = Salary ÷ mahine ke din</option>
+            <option value="30">Per day = Salary ÷ 30</option>
+          </select>
+          <button onclick="showSalary()">Salary Sheet</button>
+        </div>
+        <div id="salaryBox"></div>
         <div class="toolbar">
           <select id="manualStaff"></select>
           <input id="manualDate" type="date">

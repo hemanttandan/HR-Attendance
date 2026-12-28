@@ -438,6 +438,7 @@ async function loadLogs() {
   if (!res.ok) return;
   const payload = await res.json();
   currentLogsPayload = payload;
+  if (document.getElementById("salaryBox")?.innerHTML) showSalary();
   const rows = Array.isArray(payload.rows) ? payload.rows : [];
   showToday(payload);
 
@@ -510,6 +511,102 @@ function showToday(payload) {
   const came = cells.filter(c => c.in_time && c.in_time !== "-").length;
   const off = cells.filter(c => c.status === "Week Off").length;
   box.textContent = `Aaj: Aaye ${came} • Abhi andar ${cells.filter(c => c.inside).length} • Late ${cells.filter(c => c.late).length} • Week Off ${off} • Nahi aaye ${Math.max(0, cells.length - came - off)}`;
+}
+
+const SAL_HEAD = ["Sr", "Employee Name", "UAN", "IP Number", "Days", "Basic+DA", "Allowance", "Total Earned", "PF E'e\n@12%", "ESIC E'e\n@0.75%", "Net Payable", "Remarks"];
+
+function salaryRows() {
+  const by = document.getElementById("salaryBase").value;
+  const base = by === "30" ? 30 : (currentLogsPayload.days || []).length;
+  return (currentLogsPayload.matrix || []).map(m => {
+    const f = base ? Math.min(1, m.totalDays / base) : 0;
+    const split = m.pf || m.esic; // PF/ESIC band ho to poora paisa Basic me
+    const basicE = Math.round((split ? m.basic : m.basic + m.allowance) * f);
+    const allowE = split ? Math.round(m.allowance * f) : 0;
+    const pfAmt = m.pf ? Math.round(basicE * 0.12) : 0;
+    const esicAmt = m.esic ? Math.ceil(basicE * 0.0075 - 1e-9) : 0;
+    return { ...m, basicE, allowE, total: basicE + allowE, pfAmt, esicAmt, net: basicE + allowE - pfAmt - esicAmt };
+  });
+}
+
+function salaryTable() {
+  const rows = salaryRows();
+  const [y, m] = currentLogsPayload.month.split("-").map(Number);
+  const title = `HR Salary Sheet — Month of ${new Date(y, m - 1, 1).toLocaleString("en-US", { month: "long" })}-${y}`;
+  const body = rows.map((r, i) => [i + 1, r.name, r.uan, r.ip, r.totalDays, r.basicE, r.allowE, r.total, r.pfAmt, r.esicAmt, r.net, ""]);
+  const sum = k => rows.reduce((t, r) => t + r[k], 0);
+  const total = ["Subtotal A", "", "", "", "", sum("basicE"), sum("allowE"), sum("total"), sum("pfAmt"), sum("esicAmt"), sum("net"), ""];
+  return { title, body, total };
+}
+
+function showSalary() {
+  const box = document.getElementById("salaryBox");
+  const rows = salaryRows();
+  const input = (r, k, type, w) => `<input type="${type}" style="width:${w}px" ${type === "checkbox" ? (r[k] ? "checked" : "") : `value="${escHtml(r[k] || "")}"`} onchange='saveSalary(${escHtml(JSON.stringify(r.staffId))}, "${k}", ${type === "checkbox" ? "this.checked" : "this.value"})'>`;
+  const tr = cells => `<tr style="display:table-row">${cells.map(c => `<td style="display:table-cell">${c}</td>`).join("")}</tr>`;
+  box.innerHTML = `<div class="table-wrap"><table style="display:table">
+    <thead style="display:table-header-group"><tr>${["Name", "UAN", "IP Number", "Basic+DA (monthly)", "Allowance (monthly)", "PF", "ESIC", "Days", "Net Payable"].map(h => `<th>${h}</th>`).join("")}</tr></thead>
+    <tbody style="display:table-row-group">${rows.map(r => tr([escHtml(r.name), input(r, "uan", "text", 130), input(r, "ip", "text", 110), input(r, "basic", "number", 100), input(r, "allowance", "number", 100), input(r, "pf", "checkbox", 20), input(r, "esic", "checkbox", 20), r.totalDays, `<strong>${r.net}</strong>`])).join("")}</tbody></table></div>
+    <div class="toolbar"><button onclick="exportSalary()">Salary Excel</button><button class="secondary" onclick="exportSalaryPdf()">Salary PDF</button></div>`;
+}
+
+async function saveSalary(id, key, value) {
+  const res = await fetch(`/api/staff/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ [key]: value })
+  });
+  if (!res.ok) return alert("Salary save nahi hui");
+  await loadLogs();
+}
+
+async function exportSalary() {
+  try { await loadExcelLib(); } catch (e) { return alert(e.message); }
+  const t = salaryTable();
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Salary", { pageSetup: { paperSize: 9, orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+  [[t.title], SAL_HEAD, [], ...t.body, t.total].forEach(r => ws.addRow(r));
+  const last = ws.rowCount;
+  ws.mergeCells("A1:L1");
+  ws.mergeCells("A3:L3");
+  ws.mergeCells(`A${last}:E${last}`);
+  const thin = { style: "thin" };
+  const fill = argb => ({ type: "pattern", pattern: "solid", fgColor: { argb } });
+  for (let n = 1; n <= last; n++) {
+    for (let c = 1; c <= 12; c++) {
+      const cell = ws.getCell(n, c);
+      cell.border = { top: thin, left: thin, bottom: thin, right: thin };
+      cell.font = { size: n === 1 ? 14 : 10, bold: n <= 2 || n === last };
+      cell.alignment = { vertical: "middle", wrapText: true, horizontal: n <= 2 || c === 1 ? "center" : (n === last && c <= 5) || c >= 5 && c <= 11 ? "right" : "left" };
+      if (n === 2) cell.fill = fill("FFADB9CA");
+      if (n === 3 || n === last) cell.fill = fill("FFB4C0AC");
+      if (n > 3 && c >= 6 && c <= 11) cell.numFmt = "[>=100000]##\\,##\\,##0.00;##,##0.00";
+    }
+  }
+  ws.getRow(1).height = 24;
+  ws.getRow(2).height = 34;
+  [5, 24, 16, 13, 7, 13, 12, 14, 11, 11, 13, 16].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([await wb.xlsx.writeBuffer()]));
+  a.download = `salary_${currentLogsPayload.month}.xlsx`;
+  a.click();
+}
+
+function exportSalaryPdf() {
+  const t = salaryTable();
+  let area = document.getElementById("printArea");
+  if (!area) {
+    area = document.createElement("div");
+    area.id = "printArea";
+    document.body.appendChild(area);
+  }
+  const money = v => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2 });
+  const td = (v, i) => `<td class="${i >= 4 && i <= 10 ? "r" : "l"}">${escHtml(i >= 5 && i <= 10 ? money(v) : v)}</td>`;
+  area.innerHTML = `<table class="sal"><thead><tr><th class="title" colspan="12">${escHtml(t.title)}</th></tr>
+    <tr>${SAL_HEAD.map(h => `<th class="h">${escHtml(h).replace("\n", "<br>")}</th>`).join("")}</tr></thead>
+    <tbody><tr><td class="band" colspan="12">&nbsp;</td></tr>${t.body.map(r => `<tr>${r.map(td).join("")}</tr>`).join("")}
+    <tr class="sub"><td class="r" colspan="5">Subtotal A</td>${t.total.slice(5).map((v, i) => td(v, i + 5)).join("")}</tr></tbody></table>`;
+  window.print();
 }
 
 function loadExcelLib() {

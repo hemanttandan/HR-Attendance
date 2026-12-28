@@ -322,7 +322,10 @@ function buildLogsPayload(db, month, filterDate = "") {
       cells,
       present, halfDay, absent, weekOff,
       totalDays: totalPayableDays,
-      late
+      late,
+      basic: Number(s.basic ?? s.salary) || 0,
+      allowance: Number(s.allowance) || 0,
+      uan: s.uan || "", ip: s.ip || "", pf: Boolean(s.pf), esic: Boolean(s.esic)
     };
   });
 
@@ -439,6 +442,10 @@ app.put("/api/staff/:id", requireAdmin, (req, res) => {
     mobile: req.body?.mobile !== undefined ? String(req.body.mobile).trim() : prev.mobile,
     weekOff: req.body?.weekOff !== undefined ? String(req.body.weekOff) : (prev.weekOff || ""),
     dutyStart: req.body?.dutyStart !== undefined ? String(req.body.dutyStart) : (prev.dutyStart || ""),
+    salary: req.body?.salary !== undefined ? Math.max(0, Number(req.body.salary) || 0) : (prev.salary || 0),
+    ...Object.fromEntries(["basic", "allowance"].filter(k => req.body?.[k] !== undefined).map(k => [k, Math.max(0, Number(req.body[k]) || 0)])),
+    ...Object.fromEntries(["uan", "ip"].filter(k => req.body?.[k] !== undefined).map(k => [k, String(req.body[k]).trim()])),
+    ...Object.fromEntries(["pf", "esic"].filter(k => req.body?.[k] !== undefined).map(k => [k, Boolean(req.body[k])])),
     photo: req.body?.photo ? req.body.photo : prev.photo,
     active: req.body?.active !== undefined ? (req.body.active ? 1 : 0) : prev.active,
     updatedAt: new Date().toISOString()
