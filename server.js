@@ -18,7 +18,7 @@ let dbCache = null;
 let writeQueue = Promise.resolve();
 
 function makePairingCode() {
-  return "PAIR-" + crypto.randomBytes(3).toString("hex").toUpperCase();
+  return String(crypto.randomInt(100000, 1000000));
 }
 
 function defaultState() {
@@ -47,7 +47,7 @@ function normalizeState(parsed) {
       deviceLock: Boolean(s.deviceLock),
       allowedDevices: Array.isArray(s.allowedDevices) ? s.allowedDevices : [],
       adminPin: s.adminPin ? String(s.adminPin) : String(DEFAULT_ADMIN_PIN),
-      pairingCode: s.pairingCode ? String(s.pairingCode) : base.settings.pairingCode
+      pairingCode: /^\d{6}$/.test(String(s.pairingCode)) ? String(s.pairingCode) : base.settings.pairingCode
     }
   };
 }
@@ -66,6 +66,10 @@ async function initMongo() {
   const doc = await stateCollection.findOne({ _id: "main" });
   if (doc && doc.data) {
     dbCache = normalizeState(doc.data);
+    // purana PAIR- code ho to naya 6 digit code database me save karo
+    if (dbCache.settings.pairingCode !== String(doc.data.settings?.pairingCode)) {
+      await stateCollection.updateOne({ _id: "main" }, { $set: { "data.settings.pairingCode": dbCache.settings.pairingCode } });
+    }
   } else {
     dbCache = defaultState();
     await stateCollection.updateOne(
@@ -470,7 +474,7 @@ app.post("/api/logs/delete", requireAdmin, async (req, res) => {
   const beforeManual = db.manual.length;
 
   if (staffId && date) {
-    db.logs = db.logs.filter(l => !(String(l.staffId) === String(staffId) && getLogShiftDate(l) === String(date)));
+    db.logs = db.logs.filter(l => !(String(l.staffId) === String(staffId) && String(l.date) === String(date)));
     db.manual = db.manual.filter(m => !(String(m.staffId) === String(staffId) && String(m.date) === String(date)));
   } else if (id) {
     const rawId = String(id);

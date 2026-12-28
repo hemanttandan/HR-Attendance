@@ -79,6 +79,7 @@ async function toggleCam() {
     stream = null;
     video.srcObject = null;
     camOn = false;
+    video.closest(".cam-wrap")?.classList.remove("on");
     return;
   }
   try {
@@ -89,6 +90,7 @@ async function toggleCam() {
     video.srcObject = stream;
     await video.play();
     camOn = true;
+    video.closest(".cam-wrap")?.classList.add("on");
     await loadModels();
   } catch (err) {
     alert("Camera error: " + (err?.message || err));
@@ -177,26 +179,52 @@ function euclidean(a, b) {
   return Math.sqrt(sum);
 }
 
+const MATCH_LIMIT = 0.45;   // kam = zyada strict
+const MATCH_GAP = 0.06;     // dusre sabse milte staff se itna fark zaroori
+const NEED_FRAMES = 3;      // lagataar itne frame me same banda
+let lastMatchId = null;
+let matchCount = 0;
+
+function faceOptions() {
+  return new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.6 });
+}
+
+// sirf ek chehra, paas me aur beech me ho tabhi proper maana jayega
+function isProperFace(faces, video) {
+  if (faces.length !== 1) return false;
+  const b = faces[0].detection.box;
+  const side = Math.min(video.videoWidth, video.videoHeight);
+  return b.width >= side * 0.28 &&
+    Math.abs(b.x + b.width / 2 - video.videoWidth / 2) < side * 0.22 &&
+    Math.abs(b.y + b.height / 2 - video.videoHeight / 2) < side * 0.25;
+}
+
+function findMatch(descriptor) {
+  const ranked = staffDescriptors
+    .map(s => ({ s, dist: euclidean(descriptor, s.descriptor) }))
+    .sort((a, b) => a.dist - b.dist);
+  const best = ranked[0];
+  if (!best || best.dist >= MATCH_LIMIT) return null;
+  const other = ranked.find(x => x.s.name !== best.s.name);
+  if (other && other.dist - best.dist < MATCH_GAP) return null;
+  return best.s;
+}
+
 async function recognizeLoop() {
   const video = document.getElementById("cam");
-  if (video && camOn && modelsLoaded && staffDescriptors.length && !punchBusy && video.readyState >= 2) {
+  const ring = document.getElementById("faceRing");
+  let proper = false;
+  if (video && camOn && modelsLoaded && !punchBusy && video.readyState >= 2) {
     try {
-      const det = await faceapi
-        .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ scoreThreshold: 0.5 }))
-        .withFaceLandmarks()
-        .withFaceDescriptor();
-      if (det && det.descriptor) {
-        let best = null;
-        let bestDist = 0.52;
-        for (const s of staffDescriptors) {
-          const dist = euclidean(det.descriptor, s.descriptor);
-          if (dist < bestDist) {
-            bestDist = dist;
-            best = s;
-          }
-        }
-        if (best) {
-          punchBusy = true;
+      const faces = await faceapi.detectAllFaces(video, faceOptions()).withFaceLandmarks().withFaceDescriptors();
+      proper = camOn && isProperFace(faces, video);
+      const best = proper ? findMatch(faces[0].descriptor) : null;
+      matchCount = best ? (best.id === lastMatchId ? matchCount + 1 : 1) : 0;
+      lastMatchId = best ? best.id : null;
+      if (best && matchCount >= NEED_FRAMES) {
+        matchCount = 0;
+        punchBusy = true;
+        try {
           const photo = captureSnapshot(video, 240);
           const res = await fetch("/api/punch", {
             method: "POST",
@@ -208,12 +236,14 @@ async function recognizeLoop() {
             showPunchOverlay(best, data.type || "IN", data.time || "", data.shiftDate || "");
             await loadWorkingStaff();
           }
+        } finally {
           setTimeout(() => { punchBusy = false; }, 3500);
         }
       }
     } catch (_) {}
   }
-  setTimeout(recognizeLoop, 900);
+  if (ring) ring.classList.toggle("detected", proper);
+  setTimeout(recognizeLoop, proper ? 250 : 600);
 }
 
 async function initPunchPage() {
@@ -294,7 +324,7 @@ async function enroll() {
   if (!modelsLoaded) await loadModels();
 
   const det = await faceapi
-    .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ scoreThreshold: 0.5 }))
+    .detectSingleFace(video, faceOptions())
     .withFaceLandmarks()
     .withFaceDescriptor();
   if (!det || !det.descriptor) {
@@ -418,17 +448,11 @@ async function loadLogs() {
 async function deleteLogRow(staffId, date, rowId) {
   if (!confirm(`Is punch log (${date}) ko delete karna hai?`)) return;
 
-  let res = await fetch(
-    `/api/logs?staffId=${encodeURIComponent(staffId || "")}&date=${encodeURIComponent(date || "")}`,
-    { method: "DELETE", headers: adminHeaders() }
-  );
-
-  if (res.status === 404 && rowId) {
-    res = await fetch(
-      `/api/logs/${encodeURIComponent(rowId)}`,
-      { method: "DELETE", headers: adminHeaders() }
-    );
-  }
+  const res = await fetch("/api/logs/delete", {
+    method: "POST",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ staffId, date, id: rowId })
+  });
 
   if (res.ok) {
     await loadLogs();
@@ -438,32 +462,86 @@ async function deleteLogRow(staffId, date, rowId) {
   }
 }
 
-function exportExcel() {
-  const matrix = currentLogsPayload.matrix || [];
+// ---------------- EXPORT (Excel / PDF same format) ----------------
+const STATUS_CODE = { "Present": "P", "Half Day": "HD", "Absent": "A", "Week Off": "WO" };
+
+function reportData() {
   const days = currentLogsPayload.days || [];
-  const headers = ["Name", "Designation", ...days.map(d => d.day), "Present", "Half Day", "Week Off", "Absent", "Total Payable Days"];
-  const lines = [headers.join(",")];
-  for (const m of matrix) {
-    const cells = days.map(d => `"${(m.cells?.[d.day]?.status || "Absent").replace(/"/g, '""')}"`);
-    lines.push([
-      `"${String(m.name || "").replace(/"/g, '""')}"`,
-      `"${String(m.designation || "").replace(/"/g, '""')}"`,
-      ...cells,
-      m.present ?? 0,
-      m.halfDay ?? 0,
-      m.weekOff ?? 0,
-      m.absent ?? 0,
-      m.totalDays ?? 0
-    ].join(","));
-  }
-  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const matrix = currentLogsPayload.matrix || [];
+  const [y, m] = String(currentLogsPayload.month || "").split("-").map(Number);
+  const monthName = new Date(y, m - 1, 1).toLocaleString("en-US", { month: "long" });
+  return {
+    title: `HR Attendance — Month of ${monthName}-${y}`,
+    head: ["Name", "Designation", ...days.map(d => `${Number(d.day)}\n${d.weekday}`), "Present", "Half Day", "Absent", "Week Off", "Total Payable Day"],
+    rows: matrix.map(s => [
+      s.name || "",
+      s.designation || "-",
+      ...days.map(d => {
+        const c = s.cells?.[d.day] || {};
+        return `${STATUS_CODE[c.status] || "A"}\n${c.in_time || "-"}/${c.out_time || "-"}`;
+      }),
+      s.present ?? 0, s.halfDay ?? 0, s.absent ?? 0, s.weekOff ?? 0, s.totalDays ?? 0
+    ]),
+    dayCount: days.length
+  };
+}
+
+function loadExcelLib() {
+  if (window.ExcelJS) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js";
+    s.onload = resolve;
+    s.onerror = () => { s.remove(); reject(new Error("Excel library load nahi hui, internet check karo")); };
+    document.head.appendChild(s);
+  });
+}
+
+async function exportExcel() {
+  if (!currentLogsPayload.matrix?.length) return alert("Export ke liye data nahi hai");
+  try { await loadExcelLib(); } catch (e) { return alert(e.message); }
+  const r = reportData();
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Attendance", { pageSetup: { paperSize: 9, orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+  ws.addRow([r.title]);
+  ws.mergeCells(1, 1, 1, r.head.length);
+  ws.addRow(r.head);
+  r.rows.forEach(row => ws.addRow(row));
+  const thin = { style: "thin" };
+  ws.eachRow((row, n) => {
+    row.height = n === 1 ? 22 : 32;
+    row.eachCell({ includeEmpty: true }, (cell, col) => {
+      const isDay = col > 2 && col <= r.dayCount + 2;
+      cell.border = { top: thin, left: thin, bottom: thin, right: thin };
+      cell.font = { size: n === 1 ? 14 : 9, bold: n <= 2 };
+      cell.alignment = { wrapText: true, horizontal: n <= 2 || isDay ? "center" : col <= 2 ? "left" : "right", vertical: n <= 2 || isDay ? "middle" : "bottom" };
+    });
+  });
+  ws.getCell(1, 1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFA6A6A6" } };
+  r.head.forEach((h, i) => {
+    ws.getColumn(i + 1).width = i === 0 ? 20 : i === 1 ? 15 : i < r.dayCount + 2 ? 11 : i === r.head.length - 1 ? 18 : 9;
+  });
+  const buf = await wb.xlsx.writeBuffer();
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `attendance_${currentLogsPayload.month || "report"}.csv`;
+  a.href = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+  a.download = `attendance_${currentLogsPayload.month || "report"}.xlsx`;
   a.click();
 }
 
 function exportPdf() {
+  if (!currentLogsPayload.matrix?.length) return alert("Export ke liye data nahi hai");
+  const r = reportData();
+  let area = document.getElementById("printArea");
+  if (!area) {
+    area = document.createElement("div");
+    area.id = "printArea";
+    document.body.appendChild(area);
+  }
+  const cell = (v, tag, cls = "") => `<${tag} class="${cls}">${escHtml(v).replace(/\n/g, "<br>")}</${tag}>`;
+  area.innerHTML = `<table><thead>
+    <tr><th class="title" colspan="${r.head.length}">${escHtml(r.title)}</th></tr>
+    <tr>${r.head.map(h => cell(h, "th")).join("")}</tr></thead>
+    <tbody>${r.rows.map(row => `<tr>${row.map((v, i) => cell(v, "td", i > 1 && i < r.dayCount + 2 ? "day" : "")).join("")}</tr>`).join("")}</tbody></table>`;
   window.print();
 }
 
