@@ -77,12 +77,6 @@ body>*:not(#printArea){display:none!important}
 }
 .form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;align-items:center}
 @media print{.form-grid{display:none}}
-/* menu left side me, page right me */
-#appShell{flex-direction:row;align-items:flex-start}
-aside{flex-direction:column;flex:0 0 210px;width:210px;margin:16px 0 0 12px;position:sticky;top:12px}
-aside button{flex:none;width:100%;text-align:left;padding:13px 14px}
-main{flex:1;min-width:0;width:auto;margin:0 auto}
-@media(max-width:600px){aside{flex-basis:96px;width:96px;margin-left:6px;padding:4px}aside button{font-size:11px;padding:11px 4px;text-align:center;white-space:normal}main{padding:16px 6px}}
 </style>
 </head>
 <body>
