@@ -323,6 +323,7 @@ function buildLogsPayload(db, month, filterDate = "") {
       present, halfDay, absent, weekOff,
       totalDays: totalPayableDays,
       late,
+      active: s.active,
       basic: Number(s.basic ?? s.salary) || 0,
       allowance: Number(s.allowance) || 0,
       uan: s.uan || "", ip: s.ip || "", pf: Boolean(s.pf), esic: Boolean(s.esic)
@@ -509,6 +510,9 @@ app.post("/api/punch", checkDevice, (req, res) => {
     return res.json({ ok: true, skipped: true, type: lastForToday.type, time: lastForToday.time, status: "Already punched" });
   }
 
+  if (db.staff.some(s => String(s.id) === String(req.body?.staffId) && s.active === 0)) {
+    return res.status(403).json({ error: "Staff inactive hai" });
+  }
   const isOut = lastForToday?.type === "IN" && sameShift(lastForToday);
   const type = isOut ? "OUT" : "IN";
   const shiftDate = isOut ? lastForToday.date : ist.dateStr;

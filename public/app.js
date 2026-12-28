@@ -384,7 +384,7 @@ async function loadStaff() {
       <td>${escHtml(s.name)}</td>
       <td>${escHtml(s.designation || "-")}</td>
       <td>${escHtml(s.mobile || "-")}</td>
-      <td>${s.active === 0 ? "Inactive" : "Active"}</td>
+      <td><button style="background:${s.active === 0 ? "#b3261e" : "#0f7a52"};color:#fff" onclick='toggleStaff(${JSON.stringify(s.id)}, ${s.active === 0})'>${s.active === 0 ? "Inactive" : "Active"}</button></td>
       <td>
         <button class="secondary" onclick='editStaff(${JSON.stringify(s.id)}, ${JSON.stringify(s.name)}, ${JSON.stringify(s.designation || "")}, ${JSON.stringify(s.mobile || "")})'>Edit</button>
         <button class="danger" onclick='deleteStaff(${JSON.stringify(s.id)})'>Delete</button>
@@ -403,6 +403,17 @@ function editStaff(id, name, designation, mobile) {
   document.getElementById("mobile").value = mobile;
   showTab("add");
   document.getElementById("enrollStatus").textContent = `Editing ${name} — face capture karke Save karo.`;
+}
+
+async function toggleStaff(id, active) {
+  if (!confirm(active ? "Staff ko Active karna hai?" : "Staff ko Inactive karna hai?")) return;
+  const res = await fetch(`/api/staff/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ active })
+  });
+  if (!res.ok) return alert("Status save nahi hua");
+  await loadStaff();
 }
 
 async function deleteStaff(id) {
@@ -444,6 +455,7 @@ async function loadLogs() {
   const res = await fetch(`/api/logs?${q}`, { headers: adminHeaders() });
   if (!res.ok) return;
   const payload = await res.json();
+  if (payload.matrix) payload.matrix = payload.matrix.filter(m => m.active !== 0 || m.present || m.halfDay);
   currentLogsPayload = payload;
   if (document.getElementById("salaryBox")?.innerHTML) showSalary();
   if (document.getElementById("attBox")?.innerHTML) showAttendance();
@@ -547,24 +559,20 @@ function salaryTable() {
 }
 
 function showSalary() {
-  const box = document.getElementById("salaryBox");
-  const rows = salaryRows();
-  const input = (r, k, type, w) => `<input type="${type}" style="width:${w}px" ${type === "checkbox" ? (r[k] ? "checked" : "") : `value="${escHtml(r[k] || "")}"`} onchange='saveSalary(${escHtml(JSON.stringify(r.staffId))}, "${k}", ${type === "checkbox" ? "this.checked" : "this.value"})'>`;
-  const tr = cells => `<tr style="display:table-row">${cells.map(c => `<td style="display:table-cell">${c}</td>`).join("")}</tr>`;
-  box.innerHTML = `<div class="table-wrap"><table style="display:table">
-    <thead style="display:table-header-group"><tr>${["Name", "UAN", "IP Number", "Basic+DA (monthly)", "Allowance (monthly)", "PF", "ESIC", "Days", "Net Payable"].map(h => `<th>${h}</th>`).join("")}</tr></thead>
-    <tbody style="display:table-row-group">${rows.map(r => tr([escHtml(r.name), input(r, "uan", "text", 130), input(r, "ip", "text", 110), input(r, "basic", "number", 100), input(r, "allowance", "number", 100), input(r, "pf", "checkbox", 20), input(r, "esic", "checkbox", 20), r.totalDays, `<strong>${r.net}</strong>`])).join("")}</tbody></table></div>
+  const t = salaryTable();
+  const money = v => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2 });
+  const cell = (v, style = "", tag = "td", span = 1) => `<${tag} colspan="${span}" style="display:table-cell;border:1px solid #000;padding:5px 8px;color:#000;white-space:pre-line;${style}">${escHtml(v)}</${tag}>`;
+  const row = (cells, bg = "#fff") => `<tr style="display:table-row;background:${bg}">${cells}</tr>`;
+  const val = (v, i) => cell(i >= 5 && i <= 10 ? money(v) : v, i >= 4 && i <= 10 ? "text-align:right" : "text-align:left");
+  document.getElementById("salaryBox").innerHTML = `<div class="table-wrap"><table style="display:table;border-collapse:collapse;text-shadow:none">
+    <tbody style="display:table-row-group">
+    ${row(cell(t.title, "text-align:center;font-size:18px;font-weight:700", "th", 12))}
+    ${row(SAL_HEAD.map(h => cell(h, "text-align:center", "th")).join(""), "#adb9ca")}
+    ${row(cell(" ", "", "td", 12), "#b4c0ac")}
+    ${t.body.map(r => row(r.map(val).join(""))).join("")}
+    ${row(cell("Subtotal A", "text-align:right;font-weight:700", "td", 5) + t.total.slice(5).map((v, i) => val(v, i + 5)).join(""), "#b4c0ac")}
+    </tbody></table></div>
     <div class="toolbar"><button onclick="exportSalary()">Salary Excel</button><button class="secondary" onclick="exportSalaryPdf()">Salary PDF</button></div>`;
-}
-
-async function saveSalary(id, key, value) {
-  const res = await fetch(`/api/staff/${encodeURIComponent(id)}`, {
-    method: "PUT",
-    headers: adminHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ [key]: value })
-  });
-  if (!res.ok) return alert("Salary save nahi hui");
-  await loadLogs();
 }
 
 async function exportSalary() {
@@ -595,7 +603,7 @@ async function exportSalary() {
   [5, 24, 16, 13, 7, 13, 12, 14, 11, 11, 13, 16].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([await wb.xlsx.writeBuffer()]));
-  a.download = `salary_${currentLogsPayload.month}.xlsx`;
+  a.download = `${fileName("Salary")}.xlsx`;
   a.click();
 }
 
@@ -613,7 +621,7 @@ function exportSalaryPdf() {
     <tr>${SAL_HEAD.map(h => `<th class="h">${escHtml(h).replace("\n", "<br>")}</th>`).join("")}</tr></thead>
     <tbody><tr><td class="band" colspan="12">&nbsp;</td></tr>${t.body.map(r => `<tr>${r.map(td).join("")}</tr>`).join("")}
     <tr class="sub"><td class="r" colspan="5">Subtotal A</td>${t.total.slice(5).map((v, i) => td(v, i + 5)).join("")}</tr></tbody></table>`;
-  window.print();
+  printAs("Salary");
 }
 
 // punch tune: IN upar chadhti, OUT neeche utarti
@@ -681,6 +689,19 @@ function showAttendance() {
     <tbody style="display:table-row-group">${r.rows.map(row => tr(row, "td")).join("")}</tbody></table></div>`;
 }
 
+function fileName(kind) {
+  const [y, m] = currentLogsPayload.month.split("-").map(Number);
+  return `${kind} month of ${new Date(y, m - 1, 1).toLocaleString("en-US", { month: "long" })}-${y}`;
+}
+
+// PDF save karte waqt browser page title ko hi file name banata hai
+function printAs(kind) {
+  const old = document.title;
+  document.title = fileName(kind);
+  window.addEventListener("afterprint", () => { document.title = old; }, { once: true });
+  window.print();
+}
+
 function loadExcelLib() {
   if (window.ExcelJS) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -719,7 +740,7 @@ async function exportExcel() {
   const buf = await wb.xlsx.writeBuffer();
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
-  a.download = `attendance_${currentLogsPayload.month || "report"}.xlsx`;
+  a.download = `${fileName("Attendance")}.xlsx`;
   a.click();
 }
 
@@ -737,7 +758,7 @@ function exportPdf() {
     <tr><th class="title" colspan="${r.head.length}">${escHtml(r.title)}</th></tr>
     <tr>${r.head.map(h => cell(h, "th")).join("")}</tr></thead>
     <tbody>${r.rows.map(row => `<tr>${row.map((v, i) => cell(v, "td", i > 1 && i < r.dayCount + 2 ? "day" : "")).join("")}</tr>`).join("")}</tbody></table>`;
-  window.print();
+  printAs("Attendance");
 }
 
 async function loadDeviceLock() {
