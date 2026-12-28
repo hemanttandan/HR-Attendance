@@ -9,11 +9,13 @@ const DEFAULT_ADMIN_PIN = process.env.ADMIN_PIN || "1234";
 const MONGO_URI = process.env.MONGO_URI || "";
 const MONGO_DB_NAME = process.env.MONGO_DB_NAME || "hr_attendance";
 
-app.use(express.json({ limit: "15mb" }));
+app.use(express.json({ limit: "100mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
 let mongoClient = null;
 let stateCollection = null;
+let logCollection = null;
+const SHIFT_MS = 16 * 3600000; // IN ke itne ghante tak OUT usi shift ka
 let dbCache = null;
 let writeQueue = Promise.resolve();
 
@@ -46,6 +48,7 @@ function normalizeState(parsed) {
     settings: {
       deviceLock: Boolean(s.deviceLock),
       allowedDevices: Array.isArray(s.allowedDevices) ? s.allowedDevices : [],
+      holidays: Array.isArray(s.holidays) ? s.holidays : [],
       adminPin: s.adminPin ? String(s.adminPin) : String(DEFAULT_ADMIN_PIN),
       pairingCode: /^\d{6}$/.test(String(s.pairingCode)) ? String(s.pairingCode) : base.settings.pairingCode
     }
@@ -78,6 +81,18 @@ async function initMongo() {
       { upsert: true }
     );
   }
+  // punch records alag collection me (16MB limit se bachne ke liye)
+  logCollection = mongoClient.db(MONGO_DB_NAME).collection("logs");
+  const old = dbCache.logs;
+  if (old.length) {
+    await stateCollection.updateOne({ _id: "backup_before_split" }, { $setOnInsert: { data: dbCache } }, { upsert: true });
+    await logCollection.bulkWrite(old.map((l, i) => {
+      const id = String(l.id || `OLD-${i}`);
+      return { replaceOne: { filter: { _id: id }, replacement: { ...l, id }, upsert: true } };
+    }));
+    await stateCollection.updateOne({ _id: "main" }, { $set: { "data.logs": [] } });
+  }
+  dbCache.logs = (await logCollection.find({}, { projection: { _id: 0 } }).sort({ ts: -1 }).toArray());
   console.log(`MongoDB connected (${MONGO_DB_NAME})`);
 }
 
@@ -88,13 +103,22 @@ function readDb() {
 
 function writeDb(db) {
   const normalized = normalizeState(db);
+  const before = new Map((dbCache?.logs || []).map(l => [String(l.id), JSON.stringify(l)]));
   dbCache = cloneState(normalized);
+  const ops = [];
+  for (const l of normalized.logs) {
+    const id = String(l.id);
+    if (before.get(id) !== JSON.stringify(l)) ops.push({ replaceOne: { filter: { _id: id }, replacement: l, upsert: true } });
+    before.delete(id);
+  }
+  for (const id of before.keys()) ops.push({ deleteOne: { filter: { _id: id } } });
 
   writeQueue = writeQueue
     .then(async () => {
+      if (ops.length) await logCollection.bulkWrite(ops);
       await stateCollection.updateOne(
         { _id: "main" },
-        { $set: { data: normalized, updatedAt: new Date().toISOString() } },
+        { $set: { data: { ...normalized, logs: [] }, updatedAt: new Date().toISOString() } },
         { upsert: true }
       );
     })
@@ -157,8 +181,8 @@ function toMinutes(hhmm) {
 function calcStatus(inTime, outTime) {
   const t1 = toMinutes(inTime);
   const t2 = toMinutes(outTime);
-  if (t1 === null || t2 === null || t2 <= t1) return "Absent";
-  const hours = (t2 - t1) / 60;
+  if (t1 === null || t2 === null || t2 === t1) return "Absent";
+  const hours = ((t2 - t1 + 1440) % 1440) / 60; // raat ki shift bhi
   if (hours >= 8) return "Present";
   if (hours >= 4) return "Half Day";
   return "Absent";
@@ -193,12 +217,14 @@ function buildLogsPayload(db, month, filterDate = "") {
     }
     const row = grouped.get(key);
     if (l.type === "OUT") {
-      if (!row.out_time || l.time > row.out_time) {
+      if (!row.out_time || l.ts > row.out_ts) {
         row.out_time = l.time;
+        row.out_ts = l.ts;
         row.out_photo = l.photo || row.out_photo;
       }
-    } else if (!row.in_time || l.time < row.in_time) {
+    } else if (!row.in_time || l.ts < row.in_ts) {
       row.in_time = l.time;
+      row.in_ts = l.ts;
       row.in_photo = l.photo || row.in_photo;
     }
   }
@@ -236,7 +262,11 @@ function buildLogsPayload(db, month, filterDate = "") {
     for (const dObj of days) {
       const d = dObj.day;
       const r = grouped.get(`${s.id}__${dObj.date}`);
-      if (!r) {
+      const off = dObj.date <= istParts().dateStr && (s.weekOff === dObj.weekday || db.settings.holidays.includes(dObj.date));
+      if (!r && off) {
+        cells[d] = { in_time: "-", out_time: "-", status: "Week Off" };
+        weekOff += 1;
+      } else if (!r) {
         cells[d] = { in_time: "-", out_time: "-", status: "Absent" };
         absent += 1;
       } else {
@@ -340,7 +370,7 @@ app.get("/api/staff", requireAdmin, (req, res) => res.json(readDb().staff));
 
 app.post("/api/staff", requireAdmin, (req, res) => {
   const db = readDb();
-  const { name, designation, mobile, photo, descriptor } = req.body || {};
+  const { name, designation, mobile, photo, descriptor, weekOff } = req.body || {};
   if (!name || !Array.isArray(descriptor)) return res.status(400).json({ error: "Name and descriptor required" });
   const now = new Date().toISOString();
   const record = {
@@ -348,6 +378,7 @@ app.post("/api/staff", requireAdmin, (req, res) => {
     name: String(name).trim(),
     designation: String(designation || "").trim(),
     mobile: String(mobile || "").trim(),
+    weekOff: String(weekOff || ""),
     photo: photo || "",
     descriptor,
     active: 1,
@@ -369,6 +400,7 @@ app.put("/api/staff/:id", requireAdmin, (req, res) => {
     name: req.body?.name !== undefined ? String(req.body.name).trim() : prev.name,
     designation: req.body?.designation !== undefined ? String(req.body.designation).trim() : (prev.designation || ""),
     mobile: req.body?.mobile !== undefined ? String(req.body.mobile).trim() : prev.mobile,
+    weekOff: req.body?.weekOff !== undefined ? String(req.body.weekOff) : (prev.weekOff || ""),
     photo: req.body?.photo ? req.body.photo : prev.photo,
     active: req.body?.active !== undefined ? (req.body.active ? 1 : 0) : prev.active,
     updatedAt: new Date().toISOString()
@@ -398,7 +430,7 @@ app.get("/api/working-staff", checkDevice, (req, res) => {
   const today = istParts().dateStr;
   const byStaff = new Map();
   for (const l of db.logs) {
-    if (l.date !== today) continue;
+    if (l.date !== today && Date.now() - new Date(l.ts).getTime() > SHIFT_MS) continue;
     const prev = byStaff.get(l.staffId);
     if (!prev || l.ts > prev.ts) byStaff.set(l.staffId, l);
   }
@@ -419,13 +451,15 @@ app.post("/api/punch", checkDevice, (req, res) => {
 
   const now = new Date();
   const ist = istParts(now);
-  const lastForToday = db.logs.find(l => String(l.staffId) === String(staffId) && l.date === ist.dateStr);
+  const lastForToday = db.logs.find(l => String(l.staffId) === String(staffId));
 
   if (lastForToday && now.getTime() - new Date(lastForToday.ts).getTime() < 120000) {
     return res.json({ ok: true, skipped: true, type: lastForToday.type, time: lastForToday.time, status: "Already punched" });
   }
 
-  const type = lastForToday && lastForToday.type === "IN" ? "OUT" : "IN";
+  const isOut = lastForToday?.type === "IN" && now.getTime() - new Date(lastForToday.ts).getTime() < SHIFT_MS;
+  const type = isOut ? "OUT" : "IN";
+  const shiftDate = isOut ? lastForToday.date : ist.dateStr;
   const entry = {
     id: `LOG-${Date.now()}`,
     staffId: String(staffId),
@@ -434,12 +468,12 @@ app.post("/api/punch", checkDevice, (req, res) => {
     source: "face",
     photo: photo || "",
     time: ist.timeStr,
-    date: ist.dateStr,
+    date: shiftDate,
     ts: now.toISOString()
   };
   db.logs.unshift(entry);
   writeDb(db);
-  res.json({ ok: true, type, time: ist.timeStr, status: "Marked Attendance", log: entry });
+  res.json({ ok: true, type, time: ist.timeStr, status: "Marked Attendance", shiftDate: shiftDate !== ist.dateStr ? shiftDate : "", log: entry });
 });
 
 app.post("/api/manual-punch", requireAdmin, (req, res) => {
@@ -490,6 +524,14 @@ app.post("/api/logs/delete", requireAdmin, async (req, res) => {
 
   await writeDb(db);
   res.json({ ok: true, deletedLogs: beforeLogs - db.logs.length, deletedManual: beforeManual - db.manual.length });
+});
+
+app.get("/api/holidays", requireAdmin, (req, res) => res.json(readDb().settings.holidays));
+app.post("/api/holidays", requireAdmin, (req, res) => {
+  const db = readDb();
+  db.settings.holidays = String(req.body?.dates || "").split(/[,\s]+/).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  writeDb(db);
+  res.json(db.settings.holidays);
 });
 
 app.get("/admin", (req, res) => res.sendFile(path.join(__dirname, "public", "admin.html")));

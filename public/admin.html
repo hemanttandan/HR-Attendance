@@ -98,6 +98,7 @@ body>*:not(#printArea){display:none!important}
           <input id="name" placeholder="Name">
           <input id="designation" placeholder="Designation (e.g. Accountant)">
           <input id="mobile" placeholder="Mobile">
+          <select id="weekOff"><option value="">Weekly Off: None</option><option value="Sun">Weekly Off: Sun</option><option value="Mon">Weekly Off: Mon</option><option value="Tue">Weekly Off: Tue</option><option value="Wed">Weekly Off: Wed</option><option value="Thu">Weekly Off: Thu</option><option value="Fri">Weekly Off: Fri</option><option value="Sat">Weekly Off: Sat</option></select>
           <button class="secondary" onclick="toggleCam()">Camera On/Off</button>
           <button onclick="enroll()">Save Face & Staff</button>
         </div>
@@ -146,6 +147,13 @@ body>*:not(#printArea){display:none!important}
         <h3>Device Lock & Pairing</h3>
         <div id="deviceLockStatus"></div>
 
+        <hr>
+
+        <h3>Holidays</h3>
+        <div class="toolbar">
+          <input id="holidayList" placeholder="2026-01-26, 2026-08-15">
+          <button onclick="holidays(true)">Save Holidays</button>
+        </div>
         <hr>
 
         <h3>Change Admin PIN</h3>

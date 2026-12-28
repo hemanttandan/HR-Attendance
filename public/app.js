@@ -10,6 +10,17 @@ let punchBusy = false;
 let overlayTimer = null;
 let currentLogsPayload = { month: "", days: [], rows: [], matrix: [] };
 let editingStaffId = null;
+let staffList = [];
+
+async function holidays(save) {
+  const box = document.getElementById("holidayList");
+  const res = await fetch("/api/holidays", save
+    ? { method: "POST", headers: adminHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ dates: box.value }) }
+    : { headers: adminHeaders() });
+  if (!res.ok) return;
+  box.value = (await res.json()).join(", ");
+  if (save) alert("Holidays saved");
+}
 
 function getDeviceId() {
   let id = localStorage.getItem(DEVICE_ID_KEY);
@@ -105,6 +116,7 @@ function showPunchOverlay(person, type, time, shiftDate) {
   document.getElementById("overlayName").textContent = person.name || "";
   document.getElementById("overlaySub").textContent = `${type} • ${time}${shiftDate ? ` (Shift ${shiftDate})` : ""}`;
   overlay.classList.add("show");
+  if (window.speechSynthesis) speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(`${person.name}, ${type} ho gaya`), { lang: "hi-IN" }));
   if (ring) ring.classList.add("matched");
   clearTimeout(overlayTimer);
   overlayTimer = setTimeout(() => {
@@ -274,7 +286,7 @@ function showTab(tab) {
     loadManualStaffOptions();
     loadLogs();
   }
-  if (tab === "device") loadDeviceLock();
+  if (tab === "device") { loadDeviceLock(); holidays(); }
 }
 
 async function unlock() {
@@ -340,7 +352,7 @@ async function enroll() {
   const res = await fetch(url, {
     method,
     headers: adminHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ name, designation, mobile, photo, descriptor, active: 1 })
+    body: JSON.stringify({ name, designation, mobile, photo, descriptor, active: 1, weekOff: document.getElementById("weekOff").value })
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return alert(data.error || "Save failed");
@@ -359,6 +371,7 @@ async function loadStaff() {
   const res = await fetch("/api/staff", { headers: adminHeaders() });
   if (!res.ok) return;
   const list = await res.json();
+  staffList = list;
   body.innerHTML = list.map(s => `
     <tr>
       <td><img class="thumb" src="${escHtml(s.photo || "")}" alt=""></td>
@@ -376,6 +389,7 @@ async function loadStaff() {
 
 function editStaff(id, name, designation, mobile) {
   editingStaffId = id;
+  document.getElementById("weekOff").value = staffList.find(s => s.id === id)?.weekOff || "";
   document.getElementById("name").value = name;
   document.getElementById("designation").value = designation;
   document.getElementById("mobile").value = mobile;
