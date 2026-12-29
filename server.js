@@ -107,7 +107,7 @@ function cloneState(db) {
 async function driveCall(payload) {
   const res = await fetch(process.env.DRIVE_SYNC_URL, {
     method: "POST",
-    body: JSON.stringify({ key: process.env.DRIVE_SYNC_KEY, ...payload }),
+    body: JSON.stringify({ key: process.env.DRIVE_SYNC_KEY.trim(), ...payload }),
     signal: AbortSignal.timeout(120000)
   });
   return (await res.text()).trim();
@@ -144,7 +144,10 @@ async function initStore() {
   const text = await driveCall({ action: "load" });
   let reply;
   try { reply = JSON.parse(text); } catch (_) {
-    throw new Error("Drive se data nahi mila: naya script deploy karo aur key check karo");
+    const why = text === "DENIED" ? "KEY galat hai: DRIVE_SYNC_KEY aur script ka SECRET_KEY ek jaisa karo, phir New version deploy karo"
+      : /accounts\.google\.com|Sign in/i.test(text) ? "Script public nahi hai: deployment me Who has access = Anyone rakho"
+      : "Script ka jawab: " + text.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>|<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 300);
+    throw new Error("Drive se data nahi mila. " + why);
   }
   const files = reply.files;
   if (files["hr-core.json"]) {
@@ -166,6 +169,7 @@ async function initStore() {
 }
 
 async function saveChanged() {
+  if (!dbCache) return; // data load hi nahi hua to kuch save mat karo
   const files = storeFiles(dbCache);
   const changed = Object.fromEntries(Object.entries(files).filter(([n, v]) => savedFiles.get(n) !== v));
   if (!Object.keys(changed).length) return;
