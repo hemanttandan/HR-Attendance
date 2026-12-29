@@ -703,6 +703,7 @@ setInterval(async () => {
   const scroll = wraps().map(w => w.scrollLeft);
   if (shown("tab-logs") || shown("tab-report")) await loadLogs();
   else if (shown("tab-dir")) await loadStaff();
+  else if (shown("tab-device")) await loadDeviceLock(); // naya pairing code dikhe
   wraps().forEach((w, i) => { w.scrollLeft = scroll[i] || 0; });
 }, 10000);
 

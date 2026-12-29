@@ -218,6 +218,30 @@ function requireAdmin(req, res, next) {
   next();
 }
 
+const DEVICE_DAYS = 15; // itne din band/hata browser apne aap list se hatega
+
+// din me kuch hi baar save: ghante me ek baar "last seen"
+function touchDevice(db, id) {
+  const d = db.settings.allowedDevices.find(x => x && x.id === id);
+  if (!d || Date.now() - new Date(d.lastSeenAt || 0).getTime() < 3600000) return;
+  d.lastSeenAt = new Date().toISOString();
+  writeDb(db);
+}
+
+function removeGoneDevices() {
+  if (!dbCache) return;
+  const db = readDb();
+  const all = db.settings.allowedDevices;
+  // purane devices jinka "last seen" nahi hai, unki ginti aaj se shuru
+  const fresh = all.filter(d => d && typeof d === "object" && !d.lastSeenAt);
+  fresh.forEach(d => { d.lastSeenAt = new Date().toISOString(); });
+  const keep = all.filter(d => !d?.lastSeenAt || Date.now() - new Date(d.lastSeenAt).getTime() < DEVICE_DAYS * 86400000);
+  if (keep.length === all.length && !fresh.length) return;
+  db.settings.allowedDevices = keep;
+  writeDb(db);
+}
+setInterval(removeGoneDevices, 3600000);
+
 function checkDevice(req, res, next) {
   const db = readDb();
   if (!db.settings.deviceLock) return next();
@@ -225,6 +249,7 @@ function checkDevice(req, res, next) {
   if (!deviceId || !isDeviceAllowed(db.settings.allowedDevices, deviceId)) {
     return res.status(403).json({ error: "Device not authorized", needsPairing: true });
   }
+  touchDevice(db, deviceId);
   next();
 }
 
@@ -468,7 +493,8 @@ async function syncSheet() {
       : f === "pf" || f === "esic" ? (s[f] ? "Yes" : "No")
       : f === "basic" || f === "allowance" ? Number(s[f]) || 0
       : s[f] || "")])];
-  const changed = [{ name: "Staff", values: staff }, ...months.flatMap(x => monthSheets(db, x))]
+  const settings = [["ID", "Setting", "Value"], ["pin", "Admin PIN", String(db.settings.adminPin)]];
+  const changed = [{ name: "Settings", values: settings }, { name: "Staff", values: staff }, ...months.flatMap(x => monthSheets(db, x))]
     .filter(t => sentSheets.get(t.name) !== JSON.stringify(t.values));
   if (!changed.length) return;
   const res = await fetch(url, { method: "POST", body: JSON.stringify({ key, sheets: changed }) });
@@ -509,6 +535,11 @@ app.post("/api/sheet-edit", (req, res) => {
   const db = readDb();
   const att = String(sheet).match(/^Attendance (\w+)-(\d{4})$/);
   for (const c of Array.isArray(changes) ? changes : []) {
+    if (sheet === "Settings") {
+      const pin = String(c.value ?? "").trim();
+      if (c.id === "pin" && c.column === "Value" && /^\d{4,8}$/.test(pin)) db.settings.adminPin = pin;
+      continue;
+    }
     const staff = db.staff.find(s => String(s.id) === String(c.id));
     if (!staff) continue;
     const value = String(c.value ?? "").trim();
@@ -564,12 +595,51 @@ app.post("/api/device-pair", (req, res) => {
   if (String(pairingCode || "").trim() !== String(db.settings.pairingCode)) return res.status(401).json({ error: "Invalid pairing code" });
   const cleanId = String(deviceId || "").trim();
   if (!cleanId) return res.status(400).json({ error: "deviceId required" });
+  // baaki allowed devices waise hi rehte hain
   if (!isDeviceAllowed(db.settings.allowedDevices, cleanId)) {
-    db.settings.allowedDevices.push({ id: cleanId, label: String(label || "Kiosk Device").trim(), pairedAt: new Date().toISOString() });
-    writeDb(db);
+    db.settings.allowedDevices.push({ id: cleanId, label: String(label || "Kiosk Device").trim(), pairedAt: new Date().toISOString(), lastSeenAt: new Date().toISOString() });
   }
+  db.settings.pairingCode = makePairingCode();
+  writeDb(db);
   res.json({ ok: true, deviceId: cleanId });
 });
+
+// pairing code har 10 minute me apne aap badalta hai
+setInterval(() => {
+  if (!dbCache) return;
+  const db = readDb();
+  db.settings.pairingCode = makePairingCode();
+  writeDb(db);
+}, 600000);
+
+// punch aur staff photos Drive ke "Punch Photos" folder me
+let photoBusy = false;
+const photoMark = x => `${x.photo.length}:${x.photo.slice(-24)}`;
+async function uploadPhotos() {
+  if (photoBusy || !dbCache) return;
+  photoBusy = true;
+  try {
+    const pick = list => list.filter(x => /^data:image/.test(x.photo || "") && x.driveSaved !== photoMark(x));
+    const batch = [...pick(dbCache.logs).map(x => ({ kind: "logs", x })), ...pick(dbCache.staff).map(x => ({ kind: "staff", x }))].slice(0, 10);
+    if (!batch.length) return;
+    const clean = t => String(t).replace(/[\\/:*?"<>|]+/g, "-");
+    const photos = batch.map(({ kind, x }) => ({
+      name: clean(kind === "logs" ? `${x.date}_${x.time}_${x.name}_${x.type}_${String(x.id).slice(-6)}` : `Staff_${x.name}_${x.id}_${istParts().dateStr}_${Date.now()}`) + ".jpg",
+      data: x.photo.split(",")[1]
+    }));
+    if (await driveCall({ action: "photo", photos }) !== "OK") throw new Error("script ka New version deploy karo");
+    for (const { kind, x } of batch) {
+      const now = dbCache[kind].find(y => String(y.id) === String(x.id));
+      if (now && now.photo === x.photo) now.driveSaved = photoMark(x);
+    }
+    flushStore();
+  } catch (e) {
+    console.error("Photo save failed:", e.message);
+  } finally {
+    photoBusy = false;
+  }
+}
+setInterval(uploadPhotos, 15000);
 
 app.get("/api/device-lock", requireAdmin, (req, res) => {
   const db = readDb();
@@ -690,7 +760,7 @@ app.post("/api/punch", checkDevice, (req, res) => {
   const ist = istParts(now);
   const lastForToday = db.logs.find(l => String(l.staffId) === String(staffId));
 
-  if (lastForToday && now.getTime() - new Date(lastForToday.ts).getTime() < 60000) {
+  if (lastForToday && now.getTime() - new Date(lastForToday.ts).getTime() < 30000) {
     return res.json({ ok: true, skipped: true, type: lastForToday.type, time: lastForToday.time, status: "Already punched" });
   }
 
