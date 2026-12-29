@@ -18,10 +18,32 @@ let logCollection = null;
 const GRACE_MIN = 10; // late aur ghanton me itni chhoot
 
 // duty 7AM-11PM: aaj ka IN, ya raat 3 baje se pehle kal ka IN, abhi khula maana jayega
+function nightOpen(inLog, atMs) { // shaam 5 baje ke baad ka IN, 16 ghante tak khula
+  return inLog.time >= "17:00" && atMs - new Date(inLog.ts).getTime() < 16 * 3600000;
+}
 function sameShift(l) {
   const now = istParts();
   if (l.date === now.dateStr) return true;
-  return now.timeStr < "03:00" && l.date === istParts(new Date(Date.now() - 86400000)).dateStr;
+  if (l.date !== istParts(new Date(Date.now() - 86400000)).dateStr) return false;
+  return now.timeStr < "03:00" || nightOpen(l, Date.now());
+}
+
+// pehle galat ban chuke night duty ke punch theek karo (subah ka "IN" asal me OUT tha)
+function repairNightShift(db) {
+  const open = new Map();
+  let changed = false;
+  for (const l of [...db.logs].sort((a, b) => String(a.ts).localeCompare(String(b.ts)))) {
+    const id = String(l.staffId);
+    const prev = open.get(id);
+    if (l.type === "IN" && prev && prev.date !== l.date && nightOpen(prev, new Date(l.ts).getTime())) {
+      l.type = "OUT";
+      l.date = prev.date;
+      changed = true;
+    }
+    if (l.type === "IN") open.set(id, l);
+    else open.delete(id);
+  }
+  return changed;
 }
 
 // har IN-OUT jodi ke minute jodo (break nahi ginta)
@@ -128,6 +150,7 @@ function writeDb(db) {
   const normalized = normalizeState(db);
   const before = new Map((dbCache?.logs || []).map(l => [String(l.id), JSON.stringify(l)]));
   dbCache = cloneState(normalized);
+  scheduleSheetSync();
   const ops = [];
   for (const l of normalized.logs) {
     const id = String(l.id);
@@ -353,6 +376,136 @@ app.get("/api/backup", requireAdmin, (req, res) => {
   res.send(JSON.stringify(db, null, 2));
 });
 
+// ---------------- GOOGLE SHEET LIVE SYNC ----------------
+let syncTimer = null;
+let syncChain = Promise.resolve();
+const sentSheets = new Map(); // sirf badle hue tab bhejne ke liye
+
+function monthSheets(db, month) {
+  const { days, matrix, rows } = buildLogsPayload(db, month);
+  const [y, m] = month.split("-").map(Number);
+  const label = `${new Date(y, m - 1, 1).toLocaleString("en-US", { month: "long" })}-${y}`;
+  const staff = matrix.filter(s => s.active !== 0 || s.present || s.halfDay);
+  const code = { "Present": "P", "Half Day": "HD", "Absent": "A", "Week Off": "WO" };
+
+  const attendance = [
+    ["Name", "Designation", ...days.map(d => `${Number(d.day)} ${d.weekday}`), "Present", "Half Day", "Absent", "Week Off", "Total Payable Day", "ID"],
+    ...staff.map(s => [s.name, s.designation || "-", ...days.map(d => {
+      const c = s.cells[d.day] || {};
+      return `${code[c.status] || "A"}\n${c.times?.length ? c.times.join("\n") : `${c.in_time || "-"}/${c.out_time || "-"}`}`;
+    }), s.present, s.halfDay, s.absent, s.weekOff, s.totalDays, s.staffId])
+  ];
+
+  const salary = [["Sr", "Employee Name", "UAN", "IP Number", "Days", "Basic+DA", "Allowance", "Total Earned", "PF E'e @12%", "ESIC E'e @0.75%", "Net Payable", "Remarks"]];
+  const sum = [0, 0, 0, 0, 0, 0];
+  staff.forEach((s, i) => {
+    const f = days.length ? Math.min(1, s.totalDays / days.length) : 0;
+    const split = s.pf || s.esic;
+    const basic = Math.round((split ? s.basic : s.basic + s.allowance) * f);
+    const allow = split ? Math.round(s.allowance * f) : 0;
+    const pf = s.pf ? Math.round(basic * 0.12) : 0;
+    const esic = s.esic ? Math.ceil(basic * 0.0075 - 1e-9) : 0;
+    const money = [basic, allow, basic + allow, pf, esic, basic + allow - pf - esic];
+    money.forEach((v, k) => { sum[k] += v; });
+    salary.push([i + 1, s.name, s.uan, s.ip, s.totalDays, ...money, ""]);
+  });
+  salary.push(["", "Subtotal A", "", "", "", ...sum, ""]);
+
+  const punches = [
+    ["Date", "Name", "IN Time", "OUT Time", "Hours", "Status"],
+    ...rows.map(r => [r.date, r.name, r.in_time || "-", r.out_time || "-", r.hours || 0, r.status || "Absent"])
+  ];
+
+  return [
+    { name: `Attendance ${label}`, values: attendance },
+    { name: `Salary ${label}`, values: salary },
+    { name: `Punch Log ${label}`, values: punches }
+  ];
+}
+
+async function syncSheet() {
+  const url = process.env.DRIVE_SYNC_URL;
+  const key = process.env.DRIVE_SYNC_KEY;
+  if (!url || !key) throw new Error("DRIVE_SYNC_URL / DRIVE_SYNC_KEY set nahi hai");
+  const db = readDb();
+  // jis bhi mahine ka data hai, sab
+  const months = [...new Set([istParts().month, ...[...db.logs, ...db.manual].map(x => String(x.date || "").slice(0, 7))])]
+    .filter(x => /^\d{4}-\d{2}$/.test(x)).sort().reverse();
+  const staff = [["ID", ...Object.keys(STAFF_COLS)], ...db.staff.map(s => [s.id, ...Object.values(STAFF_COLS).map(f =>
+    f === "active" ? (s.active === 0 ? "Inactive" : "Active")
+      : f === "pf" || f === "esic" ? (s[f] ? "Yes" : "No")
+      : f === "basic" || f === "allowance" ? Number(s[f]) || 0
+      : s[f] || "")])];
+  const changed = [{ name: "Staff", values: staff }, ...months.flatMap(x => monthSheets(db, x))]
+    .filter(t => sentSheets.get(t.name) !== JSON.stringify(t.values));
+  if (!changed.length) return;
+  const res = await fetch(url, { method: "POST", body: JSON.stringify({ key, sheets: changed }) });
+  if ((await res.text()).trim() !== "OK") throw new Error("Sheet update nahi hui, script aur key check karo");
+  changed.forEach(t => sentSheets.set(t.name, JSON.stringify(t.values)));
+}
+
+function runSync() {
+  const job = syncChain.then(syncSheet);
+  syncChain = job.catch(e => console.error("Sheet sync failed:", e.message));
+  return job;
+}
+
+// data badalte hi turant sheet update
+function scheduleSheetSync() {
+  if (!process.env.DRIVE_SYNC_URL) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => runSync().catch(() => {}), 500);
+}
+
+app.post("/api/sheet-sync", requireAdmin, async (req, res) => {
+  sentSheets.clear(); // button dabane par poora data dobara
+  try {
+    await runSync();
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Google Sheet me kiya badlav app me laao
+const STAFF_COLS = { "Name": "name", "Designation": "designation", "Mobile": "mobile", "Status": "active", "Duty Start": "dutyStart", "Weekly Off": "weekOff", "Basic+DA": "basic", "Allowance": "allowance", "UAN": "uan", "IP Number": "ip", "PF": "pf", "ESIC": "esic" };
+const STATUS_WORD = { P: "Present", HD: "Half Day", A: "Absent", WO: "Week Off" };
+
+app.post("/api/sheet-edit", (req, res) => {
+  const { key, sheet, changes } = req.body || {};
+  if (!process.env.DRIVE_SYNC_KEY || key !== process.env.DRIVE_SYNC_KEY) return res.status(403).json({ error: "Denied" });
+  const db = readDb();
+  const att = String(sheet).match(/^Attendance (\w+)-(\d{4})$/);
+  for (const c of Array.isArray(changes) ? changes : []) {
+    const staff = db.staff.find(s => String(s.id) === String(c.id));
+    if (!staff) continue;
+    const value = String(c.value ?? "").trim();
+    if (sheet === "Staff") {
+      const field = STAFF_COLS[c.column];
+      if (!field || (field === "name" && !value)) continue;
+      if (field === "active") {
+        if (/^(active|inactive)$/i.test(value)) staff.active = /^active$/i.test(value) ? 1 : 0;
+      } else if (field === "pf" || field === "esic") {
+        staff[field] = /^(yes|on|true|1)$/i.test(value);
+      } else if (field === "basic" || field === "allowance") {
+        const n = Number(value.replace(/,/g, ""));
+        if (Number.isFinite(n) && n >= 0) staff[field] = n;
+      } else staff[field] = value;
+    } else if (att) {
+      const month = new Date(`${att[1]} 1, ${att[2]} 12:00:00 GMT`).getUTCMonth() + 1;
+      const day = parseInt(c.column, 10);
+      const status = STATUS_WORD[value.split(/\s/)[0].toUpperCase()];
+      if (!month || !day || !status) continue;
+      const date = `${att[2]}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      db.manual = db.manual.filter(x => !(String(x.staffId) === String(staff.id) && x.date === date));
+      db.manual.push({ staffId: staff.id, name: staff.name, date, status, updatedAt: new Date().toISOString() });
+    }
+  }
+  sentSheets.delete(String(sheet)); // galat entry ho to sheet wapas sahi ho jaye
+  writeDb(db);
+  res.json({ ok: true });
+});
+
 app.post("/api/restore", requireAdmin, (req, res) => {
   const incoming = req.body;
   if (!incoming || !Array.isArray(incoming.staff) || !Array.isArray(incoming.logs)) {
@@ -483,15 +636,14 @@ app.get("/api/working-staff", checkDevice, (req, res) => {
   const today = istParts().dateStr;
   const byStaff = new Map();
   for (const l of db.logs) {
-    if (!sameShift(l)) continue;
     const prev = byStaff.get(l.staffId);
     if (!prev || l.ts > prev.ts) byStaff.set(l.staffId, l);
   }
   const working = [];
   for (const [staffId, lastLog] of byStaff.entries()) {
-    if (lastLog.type === "IN") {
+    if (lastLog.type === "IN" && sameShift(lastLog)) {
       const s = db.staff.find(x => String(x.id) === String(staffId));
-      working.push({ staffId, name: s?.name || lastLog.name, designation: s?.designation || "", photo: s?.photo || lastLog.photo || "", in_time: lastLog.time });
+      working.push({ staffId, name: s?.name || lastLog.name, designation: s?.designation || "", photo: lastLog.photo || s?.photo || "", in_time: lastLog.time });
     }
   }
   res.json(working);
@@ -556,6 +708,32 @@ app.get("/api/logs", requireAdmin, (req, res) => {
   res.json(buildLogsPayload(db, String(req.query.month || ""), String(req.query.date || "")));
 });
 
+app.post("/api/logs/edit", requireAdmin, (req, res) => {
+  const { staffId, date, inTime, outTime } = req.body || {};
+  const ok = t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t || "");
+  const db = readDb();
+  const staff = db.staff.find(s => String(s.id) === String(staffId));
+  if (!staff || !/^\d{4}-\d{2}-\d{2}$/.test(date || "") || !ok(inTime) || (outTime && !ok(outTime))) {
+    return res.status(400).json({ error: "Time HH:MM me likho, jaise 09:30" });
+  }
+  const mine = db.logs.filter(l => String(l.staffId) === String(staffId) && l.date === date)
+    .sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+  const set = (type, time, nextDay) => {
+    let log = type === "IN" ? mine.find(l => l.type === "IN") : mine.filter(l => l.type === "OUT").pop();
+    if (!log) {
+      log = { id: `LOG-${Date.now()}-${type}`, staffId: staff.id, name: staff.name, type, date, photo: "" };
+      db.logs.unshift(log);
+    }
+    log.time = time;
+    log.ts = new Date(new Date(`${date}T${time}:00+05:30`).getTime() + (nextDay ? 86400000 : 0)).toISOString();
+  };
+  set("IN", inTime, false);
+  if (outTime) set("OUT", outTime, outTime < inTime); // OUT chhota ho to agle din ka
+  db.logs.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+  writeDb(db);
+  res.json({ ok: true });
+});
+
 app.post("/api/logs/delete", requireAdmin, async (req, res) => {
   await writeQueue.catch(() => {});
   const db = readDb();
@@ -593,7 +771,13 @@ app.post("/api/holidays", requireAdmin, (req, res) => {
 app.get("/admin", (req, res) => res.sendFile(path.join(__dirname, "public", "admin.html")));
 
 initMongo()
-  .then(() => app.listen(PORT, () => console.log(`Server running on port ${PORT}`)))
+  .then(() => app.listen(PORT, () => {
+    const db = readDb();
+    if (repairNightShift(db)) writeDb(db);
+    console.log(`Server running on port ${PORT}`);
+    scheduleSheetSync();
+    setInterval(scheduleSheetSync, 60000); // fail hua ho to 1 minute me dobara
+  }))
   .catch(err => {
     console.error("MongoDB init failed:", err);
     process.exit(1);

@@ -460,7 +460,6 @@ async function loadLogs() {
   if (document.getElementById("salaryBox")?.innerHTML) showSalary();
   if (document.getElementById("attBox")?.innerHTML) showAttendance();
   const rows = Array.isArray(payload.rows) ? payload.rows : [];
-  showToday(payload);
 
   if (!rows.length) {
     body.innerHTML = `<tr><td colspan="7">No punch logs found</td></tr>`;
@@ -474,8 +473,9 @@ async function loadLogs() {
       <td>${escHtml(r.name)}<br><small style="color:var(--mute)">${escHtml(r.date || "")}</small></td>
       <td>${escHtml(r.in_time || "-")}</td>
       <td>${escHtml(r.out_time || "-")}</td>
-      <td>${escHtml(r.status || "Absent")}${r.hours ? ` • ${r.hours}h` : ""}${r.late ? " • Late" : ""}</td>
+      <td>${escHtml(r.status || "Absent")}${r.hours ? ` • ${r.hours}h` : ""}</td>
       <td>
+        <button class="secondary" onclick='editTime(${JSON.stringify(r.staffId)}, ${JSON.stringify(r.date)}, ${JSON.stringify(r.in_time || "")}, ${JSON.stringify(r.out_time || "")})'>Edit Time</button>
         <button class="danger" onclick='deleteLogRow(${JSON.stringify(r.staffId)}, ${JSON.stringify(r.date)}, ${JSON.stringify(r.id || "")})'>Delete</button>
       </td>
     </tr>
@@ -509,29 +509,20 @@ function reportData() {
   const monthName = new Date(y, m - 1, 1).toLocaleString("en-US", { month: "long" });
   return {
     title: `HR Attendance — Month of ${monthName}-${y}`,
-    head: ["Name", "Designation", ...days.map(d => `${Number(d.day)}\n${d.weekday}`), "Present", "Half Day", "Absent", "Week Off", "Total Payable Day", "Late"],
+    head: ["Name", "Designation", ...days.map(d => `${Number(d.day)}\n${d.weekday}`), "Present", "Half Day", "Absent", "Week Off", "Total Payable Day"],
     rows: matrix.map(s => [
       s.name || "",
       s.designation || "-",
       ...days.map(d => {
         const c = s.cells?.[d.day] || {};
-        return `${STATUS_CODE[c.status] || "A"}${c.late ? " (L)" : ""}\n${c.times?.length ? c.times.join("\n") : `${c.in_time || "-"}/${c.out_time || "-"}`}`;
+        return `${STATUS_CODE[c.status] || "A"}\n${c.times?.length ? c.times.join("\n") : `${c.in_time || "-"}/${c.out_time || "-"}`}`;
       }),
-      s.present ?? 0, s.halfDay ?? 0, s.absent ?? 0, s.weekOff ?? 0, s.totalDays ?? 0, s.late ?? 0
+      s.present ?? 0, s.halfDay ?? 0, s.absent ?? 0, s.weekOff ?? 0, s.totalDays ?? 0
     ]),
     dayCount: days.length
   };
 }
 
-function showToday(payload) {
-  const box = document.getElementById("todayBox");
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
-  if (!box || !today.startsWith(payload.month)) { if (box) box.textContent = ""; return; }
-  const cells = (payload.matrix || []).map(m => m.cells?.[today.slice(8)] || {});
-  const came = cells.filter(c => c.in_time && c.in_time !== "-").length;
-  const off = cells.filter(c => c.status === "Week Off").length;
-  box.textContent = `Aaj: Aaye ${came} • Abhi andar ${cells.filter(c => c.inside).length} • Late ${cells.filter(c => c.late).length} • Week Off ${off} • Nahi aaye ${Math.max(0, cells.length - came - off)}`;
-}
 
 const SAL_HEAD = ["Sr", "Employee Name", "UAN", "IP Number", "Days", "Basic+DA", "Allowance", "Total Earned", "PF E'e\n@12%", "ESIC E'e\n@0.75%", "Net Payable", "Remarks"];
 
@@ -703,6 +694,33 @@ function printAs(kind) {
   window.print();
 }
 
+// Sheet ya kisi aur phone se hua badlav admin me apne aap dikhe
+setInterval(async () => {
+  if (!adminPin || document.hidden || !document.getElementById("appShell")) return;
+  if (["INPUT", "SELECT"].includes(document.activeElement?.tagName)) return; // likhte waqt refresh nahi
+  const shown = id => document.getElementById(id)?.style.display === "block";
+  const wraps = () => [...document.querySelectorAll(".table-wrap")];
+  const scroll = wraps().map(w => w.scrollLeft);
+  if (shown("tab-logs") || shown("tab-report")) await loadLogs();
+  else if (shown("tab-dir")) await loadStaff();
+  wraps().forEach((w, i) => { w.scrollLeft = scroll[i] || 0; });
+}, 10000);
+
+async function editTime(staffId, date, inOld, outOld) {
+  const clean = t => (t === "-" ? "" : t);
+  const inTime = prompt(`${date} - IN time (24 ghante, jaise 09:30)`, clean(inOld));
+  if (inTime === null) return;
+  const outTime = prompt("OUT time (jaise 18:00). OUT nahi hua to khali chhodo", clean(outOld));
+  if (outTime === null) return;
+  const res = await fetch("/api/logs/edit", {
+    method: "POST",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ staffId, date, inTime: inTime.trim().padStart(5, "0"), outTime: outTime.trim() && outTime.trim().padStart(5, "0") })
+  });
+  if (!res.ok) return alert((await res.json().catch(() => ({}))).error || "Time save nahi hua");
+  await loadLogs();
+}
+
 function loadExcelLib() {
   if (window.ExcelJS) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -851,6 +869,14 @@ async function changeAdminPin() {
   adminPin = newPin;
   sessionStorage.setItem(ADMIN_PIN_KEY, adminPin);
   if (msg) { msg.style.color = "#2ee6c5"; msg.textContent = "Admin PIN updated"; }
+}
+
+async function sheetSync() {
+  const msg = document.getElementById("backupMsg");
+  msg.textContent = "Google Sheet update ho rahi hai...";
+  const res = await fetch("/api/sheet-sync", { method: "POST", headers: adminHeaders() });
+  const data = await res.json().catch(() => ({}));
+  msg.textContent = res.ok ? "Google Sheet update ho gayi" : (data.error || "Sync fail");
 }
 
 async function downloadBackup() {
