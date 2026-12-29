@@ -13,8 +13,7 @@ app.use(express.json({ limit: "100mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
 let mongoClient = null;
-let stateCollection = null;
-let logCollection = null;
+const savedFiles = new Map(); // Drive me jo pehle se save hai
 const GRACE_MIN = 10; // late aur ghanton me itni chhoot
 
 // duty 7AM-11PM: aaj ka IN, ya raat 3 baje se pehle kal ka IN, abhi khula maana jayega
@@ -104,42 +103,90 @@ function cloneState(db) {
   return JSON.parse(JSON.stringify(normalizeState(db)));
 }
 
-async function initMongo() {
-  if (!MONGO_URI) throw new Error("MONGO_URI environment variable is required");
+// ---------------- DATA GOOGLE DRIVE ME ----------------
+async function driveCall(payload) {
+  const res = await fetch(process.env.DRIVE_SYNC_URL, {
+    method: "POST",
+    body: JSON.stringify({ key: process.env.DRIVE_SYNC_KEY, ...payload }),
+    signal: AbortSignal.timeout(120000)
+  });
+  return (await res.text()).trim();
+}
 
+// Drive me files: hr-core.json (staff, settings) aur har mahine ki hr-logs-YYYY-MM.json
+function storeFiles(state) {
+  const files = { "hr-core.json": JSON.stringify({ ...state, logs: [] }) };
+  const months = {};
+  for (const l of state.logs) (months[String(l.date).slice(0, 7)] ||= []).push(l);
+  for (const [m, list] of Object.entries(months)) files[`hr-logs-${m}.json`] = JSON.stringify(list);
+  for (const name of savedFiles.keys()) files[name] ||= "[]";
+  return files;
+}
+
+async function readOldMongo() {
   mongoClient = new MongoClient(MONGO_URI);
   await mongoClient.connect();
-  stateCollection = mongoClient.db(MONGO_DB_NAME).collection("app_state");
-
-  const doc = await stateCollection.findOne({ _id: "main" });
-  if (doc && doc.data) {
-    dbCache = normalizeState(doc.data);
-    // purana PAIR- code ho to naya 6 digit code database me save karo
-    if (dbCache.settings.pairingCode !== String(doc.data.settings?.pairingCode)) {
-      await stateCollection.updateOne({ _id: "main" }, { $set: { "data.settings.pairingCode": dbCache.settings.pairingCode } });
-    }
-  } else {
-    dbCache = defaultState();
-    await stateCollection.updateOne(
-      { _id: "main" },
-      { $set: { data: dbCache, updatedAt: new Date().toISOString() } },
-      { upsert: true }
-    );
-  }
-  // punch records alag collection me (16MB limit se bachne ke liye)
-  logCollection = mongoClient.db(MONGO_DB_NAME).collection("logs");
-  const old = dbCache.logs;
-  if (old.length) {
-    await stateCollection.updateOne({ _id: "backup_before_split" }, { $setOnInsert: { data: dbCache } }, { upsert: true });
-    await logCollection.bulkWrite(old.map((l, i) => {
-      const id = String(l.id || `OLD-${i}`);
-      return { replaceOne: { filter: { _id: id }, replacement: { ...l, id }, upsert: true } };
-    }));
-    await stateCollection.updateOne({ _id: "main" }, { $set: { "data.logs": [] } });
-  }
-  dbCache.logs = (await logCollection.find({}, { projection: { _id: 0 } }).sort({ ts: -1 }).toArray());
-  console.log(`MongoDB connected (${MONGO_DB_NAME})`);
+  const database = mongoClient.db(MONGO_DB_NAME);
+  const doc = await database.collection("app_state").findOne({ _id: "main" });
+  if (!doc?.data) throw new Error("MongoDB me purana data nahi mila, MONGO_DB_NAME check karo");
+  const state = doc.data;
+  const logs = await database.collection("logs").find({}, { projection: { _id: 0 } }).toArray();
+  if (logs.length) state.logs = logs;
+  await mongoClient.close();
+  return state;
 }
+
+// load fail ho to server band: khali data se Drive ka data kabhi overwrite nahi hoga
+async function initStore() {
+  if (!process.env.DRIVE_SYNC_URL || !process.env.DRIVE_SYNC_KEY) {
+    throw new Error("DRIVE_SYNC_URL aur DRIVE_SYNC_KEY set karo");
+  }
+  const text = await driveCall({ action: "load" });
+  let reply;
+  try { reply = JSON.parse(text); } catch (_) {
+    throw new Error("Drive se data nahi mila: naya script deploy karo aur key check karo");
+  }
+  const files = reply.files;
+  if (files["hr-core.json"]) {
+    const state = JSON.parse(files["hr-core.json"]);
+    state.logs = Object.keys(files).filter(n => n.startsWith("hr-logs-")).flatMap(n => JSON.parse(files[n]));
+    dbCache = normalizeState(state);
+    Object.entries(files).forEach(([n, v]) => savedFiles.set(n, v));
+  } else if (MONGO_URI) {
+    dbCache = normalizeState(await readOldMongo());
+    console.log("MongoDB ka purana data Drive me ja raha hai");
+  } else if (process.env.START_EMPTY === "yes") {
+    dbCache = defaultState();
+  } else {
+    throw new Error("Drive me data nahi hai. Purana data lane ke liye MONGO_URI do, ya naya shuru karne ke liye START_EMPTY=yes");
+  }
+  dbCache.logs.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+  await flushStore();
+  console.log("Data Google Drive se chal raha hai");
+}
+
+async function saveChanged() {
+  const files = storeFiles(dbCache);
+  const changed = Object.fromEntries(Object.entries(files).filter(([n, v]) => savedFiles.get(n) !== v));
+  if (!Object.keys(changed).length) return;
+  if (await driveCall({ action: "save", files: changed }) !== "OK") throw new Error("Drive ne save nahi kiya");
+  Object.entries(changed).forEach(([n, v]) => savedFiles.set(n, v));
+}
+
+// ek time par ek hi save; fail ho to 5 second baad dobara
+function flushStore() {
+  writeQueue = writeQueue.then(async () => {
+    for (;;) {
+      try { return await saveChanged(); } catch (e) {
+        console.error("Drive save failed:", e.message);
+        await new Promise(r => setTimeout(r, 5000));
+      }
+    }
+  });
+  return writeQueue;
+}
+
+process.on("SIGTERM", () => flushStore().then(() => process.exit(0)));
 
 function readDb() {
   if (!dbCache) throw new Error("Database not initialized");
@@ -147,28 +194,9 @@ function readDb() {
 }
 
 function writeDb(db) {
-  const normalized = normalizeState(db);
-  const before = new Map((dbCache?.logs || []).map(l => [String(l.id), JSON.stringify(l)]));
-  dbCache = cloneState(normalized);
+  dbCache = cloneState(normalizeState(db));
+  flushStore();
   scheduleSheetSync();
-  const ops = [];
-  for (const l of normalized.logs) {
-    const id = String(l.id);
-    if (before.get(id) !== JSON.stringify(l)) ops.push({ replaceOne: { filter: { _id: id }, replacement: l, upsert: true } });
-    before.delete(id);
-  }
-  for (const id of before.keys()) ops.push({ deleteOne: { filter: { _id: id } } });
-
-  writeQueue = writeQueue
-    .then(async () => {
-      if (ops.length) await logCollection.bulkWrite(ops);
-      await stateCollection.updateOne(
-        { _id: "main" },
-        { $set: { data: { ...normalized, logs: [] }, updatedAt: new Date().toISOString() } },
-        { upsert: true }
-      );
-    })
-    .catch(err => console.error("MongoDB write failed:", err));
 }
 
 function getCurrentAdminPin() {
@@ -770,7 +798,7 @@ app.post("/api/holidays", requireAdmin, (req, res) => {
 
 app.get("/admin", (req, res) => res.sendFile(path.join(__dirname, "public", "admin.html")));
 
-initMongo()
+initStore()
   .then(() => app.listen(PORT, () => {
     const db = readDb();
     if (repairNightShift(db)) writeDb(db);
@@ -779,6 +807,6 @@ initMongo()
     setInterval(scheduleSheetSync, 60000); // fail hua ho to 1 minute me dobara
   }))
   .catch(err => {
-    console.error("MongoDB init failed:", err);
+    console.error("Data load failed:", err);
     process.exit(1);
   });
